@@ -186,6 +186,25 @@ function typeTotals(ix, type, k, cal) {
 }
 
 /**
+ * Who is expected to log time (for a timesheets-on-time check by the reader):
+ * employees and contractors, not TBA pools, each with the hours assigned to
+ * them on real projects (CRM opportunities excluded) last month and this month.
+ */
+function roster(ix, now) {
+  const cur = monthOf(now);
+  const prev = monthOf(new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - 1, 1)));
+  const assignedIn = (pid, k) => r2(ix.projectsOf(pid).reduce((t, j) => t + (String(j).startsWith("crm-") ? 0 : ix.planHours(pid, j, k)), 0));
+  return ix.people.filter((p) => p.type === "employee" || p.type === "contractor").map((p) => {
+    const ov = ix.capacity.get(p.id);
+    return {
+      id: p.id, name: p.name || "", type: p.type, hireDate: p.hireDate || null, endDate: p.endDate || null,
+      capacityOverride: ov !== undefined && ov !== null && ov !== "" ? Number(ov) : null,
+      assigned: { [prev]: assignedIn(p.id, prev), [cur]: assignedIn(p.id, cur) },
+    };
+  });
+}
+
+/**
  * The feed. `reference` = store.getReference(), `plan` = store.getPlan(scenario).
  *
  *   past     revenue = timesheet hours × realized rate + milestones placed
@@ -248,6 +267,7 @@ function computeMetrics({ reference, plan, year, now = new Date() }) {
     actualsThrough: covered ? cov.covered : null,
     lastSync: lastSync((reference && reference.sync) || []),
     months,
+    roster: roster(ix, now),
   };
 }
 

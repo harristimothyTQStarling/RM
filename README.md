@@ -79,6 +79,11 @@ browser formulas over the same stored data the UI loads.
 curl -H "Authorization: Bearer $METRICS_TOKEN" "https://<your-domain>/api/metrics?year=2026"
 ```
 
+The feed also carries `roster`: every employee and contractor (not TBA pools)
+with `type`, `hireDate`, `endDate`, any `capacityOverride`, and `assigned` — the
+hours planned for them on real projects last month and this month. A reader uses
+it to tell who was expected to log time (e.g. a timesheets-on-time check).
+
 Month semantics:
 
 - **past** — `actual` = `projected` = timesheet hours × realized rate + milestones

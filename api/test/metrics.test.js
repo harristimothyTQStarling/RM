@@ -282,6 +282,15 @@ test("the right token returns the feed with no session at all", async () => {
   assert.equal((await get(db, { authorization: `bearer ${TOKEN}` })).status, 200, "scheme is case-insensitive");
 });
 
+test("the roster lists employees and contractors with their assigned project hours", () => {
+  const m = computeMetrics({ reference: reference(), plan: plan(), year: 2026, now: NOW });
+  assert.deepEqual(m.roster.map((p) => [p.id, p.type]), [["1", "employee"], ["2", "employee"], ["3", "contractor"], ["4", "contractor"]], "TBA pools are not people");
+  assert.deepEqual(m.roster[0].assigned, { "2026-10": 150, "2026-11": 171 }, "last month and this month, all real projects");
+  assert.deepEqual(m.roster[3], { id: "4", name: "Di", type: "contractor", hireDate: null, endDate: null, capacityOverride: 120, assigned: { "2026-10": 0, "2026-11": 0 } });
+  const dec = computeMetrics({ reference: reference(), plan: plan(), year: 2026, now: new Date("2026-12-08T15:00:00Z") });
+  assert.equal(dec.roster[0].assigned["2026-12"], 100, "hours forecast on a CRM opportunity are not an assignment");
+});
+
 test("the feed reads the stored reference and plan", async () => {
   const db = fresh();
   process.env.METRICS_TOKEN = TOKEN;
