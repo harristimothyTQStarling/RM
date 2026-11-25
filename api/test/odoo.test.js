@@ -315,7 +315,9 @@ test("readHolidays keeps only valid company-wide rows and normalises datetimes t
   const fakeOdoo = { searchRead: async () => [
     { id: 1, name: "New Year", date_from: "2026-01-01 05:00:00", date_to: "2026-01-01 23:59:59" },
     { id: 2, name: "Broken", date_from: false, date_to: false },            // dropped
+    { id: 3, name: "Thanksgiving Day", date_from: "2026-11-26 05:00:00", date_to: "2026-11-27 04:59:59" },   // one day in New York
   ] };
   assert.deepEqual(await readHolidays(fakeOdoo),
-    [{ id: 1, name: "New Year", date_from: "2026-01-01", date_to: "2026-01-01" }]);
+    [{ id: 1, name: "New Year", date_from: "2026-01-01", date_to: "2026-01-01" },
+     { id: 3, name: "Thanksgiving Day", date_from: "2026-11-26", date_to: "2026-11-26" }]);
 });

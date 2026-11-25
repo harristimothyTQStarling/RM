@@ -169,6 +169,18 @@ async function readEmploymentDates(odoo, empIds) {
   return m;
 }
 
+/** The calendar date, in the company's time zone, of an Odoo datetime. Odoo
+ *  stores datetimes in UTC ("2026-11-27 04:59:59" is the end of Nov 26 in New
+ *  York), so taking the first ten characters can land on the wrong day. */
+function companyDate(value) {
+  const s = String(value || "");
+  if (!/^\d{4}-\d{2}-\d{2}/.test(s)) return "";
+  if (s.length === 10) return s;                                  // already a plain date
+  const t = new Date(s.replace(" ", "T").replace(/Z?$/, "Z"));
+  if (isNaN(t)) return s.slice(0, 10);
+  return new Intl.DateTimeFormat("en-CA", { timeZone: process.env.COMPANY_TZ || "America/New_York", year: "numeric", month: "2-digit", day: "2-digit" }).format(t);
+}
+
 /** Company-wide public holidays: resource_calendar_leaves rows with no resource
  *  and time_type='leave'. Used client-side to prorate monthly capacity. */
 async function readHolidays(odoo) {
@@ -179,8 +191,8 @@ async function readHolidays(odoo) {
     .map((r) => ({
       id: r.id,
       name: String(r.name || "").trim(),
-      date_from: String(r.date_from || "").slice(0, 10),
-      date_to: String(r.date_to || r.date_from || "").slice(0, 10),
+      date_from: companyDate(r.date_from),
+      date_to: companyDate(r.date_to || r.date_from),
     }))
     .filter((h) => /^\d{4}-\d{2}-\d{2}$/.test(h.date_from));
 }
