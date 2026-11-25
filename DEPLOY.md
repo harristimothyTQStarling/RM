@@ -122,6 +122,7 @@ SESSION_SECRET=<openssl rand -base64 48>
 EDITOR_UPNS=tim@tqstarling.com,someone@tqstarling.com
 IMPORTER_UPNS=tim@tqstarling.com            # optional; who may IMPORT a forecast. Unset => tim only. Empty => nobody.
 NIGHTLY_SYNC_UTC_HOUR=7                     # optional; nightly Odoo sync hour (0-23 UTC). Unset => 7 (≈2-3am ET). "off" disables.
+METRICS_TOKEN=<openssl rand -base64 48>     # optional; bearer secret for GET /api/metrics (machine feed). Unset or < 32 chars => feed disabled (404).
 ODOO_URL=https://<your>.odoo.com
 ODOO_DB=<odoo database name>
 ODOO_USER=<read-only service account>
@@ -145,6 +146,8 @@ curl https://<your-domain>/healthz          # {"ok":true,"db":"postgres"}
 - `/api/me` → `{"upn":"...","canEdit":true}` for an address in `EDITOR_UPNS`,
   `canEdit:false` for anyone else.
 - A colleague can sign in and **view** but not change anything.
+- If `METRICS_TOKEN` is set: `curl -H "Authorization: Bearer $METRICS_TOKEN" https://<your-domain>/api/metrics`
+  → `200` with twelve months; without the header → `401`. Not set → `404`.
 
 ---
 
@@ -157,6 +160,7 @@ curl https://<your-domain>/healthz          # {"ok":true,"db":"postgres"}
 | **Import a forecast** | only addresses in `IMPORTER_UPNS` (unset ⇒ `tim@tqstarling.com`; must also be an editor) — an import rewrites the whole plan, so it is held tighter than editing |
 | **Sync Odoo** | any signed-in user — read-only against Odoo, just refreshes the reference cache (same as the nightly run) |
 | **Everyone else** | read-only |
+| **Metrics feed** (`GET /api/metrics`) | no sign-in: `Authorization: Bearer <METRICS_TOKEN>` only. Read-only monthly revenue + utilization for another service. Unset or under 32 characters ⇒ disabled (`404`); wrong or missing token ⇒ `401`. The token opens nothing else. Rotate by changing the variable; give the same value to the consuming service as a secret. See README → *Metrics feed*. |
 | **Changing editors** | edit the variable — takes effect immediately, no redeploy |
 | **Revoking all sessions** | rotate `SESSION_SECRET` — every cookie becomes invalid |
 

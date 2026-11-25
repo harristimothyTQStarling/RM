@@ -20,6 +20,7 @@
  * whenever real OIDC is configured or NODE_ENV=production, so a misconfigured
  * deploy can never accept a forged identity.
  */
+const crypto = require("node:crypto");
 const oidc = require("./oidc");
 
 const ROLE_EDITOR = "Planner.Editor";
@@ -111,4 +112,29 @@ function targetUpns() {
 }
 const canTarget = (user) => !!user && targetUpns().includes(String(user.upn || "").toLowerCase());
 
-module.exports = { getUser, canEdit, canImport, canCost, canCostEdit, canTarget, editorUpns, importerUpns, costingUpns, costingEditUpns, targetUpns, rolesFor, ROLE_EDITOR };
+/**
+ * Machine access to the read-only metrics feed (GET /api/metrics) — a shared
+ * secret, entirely separate from the session cookie: another service presents
+ *   Authorization: Bearer <METRICS_TOKEN>
+ * The feed is DISABLED unless METRICS_TOKEN is set to at least 32 characters
+ * (fail closed, like the allowlists above), and the token grants nothing but
+ * that one route. Both sides are hashed before the constant-time comparison so
+ * neither the token's length nor its content leaks through timing. The token is
+ * never logged.
+ */
+const METRICS_TOKEN_MIN = 32;
+const metricsToken = () => {
+  const t = process.env.METRICS_TOKEN || "";
+  return t.length >= METRICS_TOKEN_MIN ? t : null;
+};
+const metricsEnabled = () => metricsToken() !== null;
+function metricsTokenOk(headers = {}) {
+  const expected = metricsToken();
+  if (!expected) return false;
+  const m = /^Bearer[ ]+(.+)$/i.exec(String(headers.authorization || headers.Authorization || ""));
+  if (!m) return false;
+  const h = (v) => crypto.createHash("sha256").update(v, "utf8").digest();
+  return crypto.timingSafeEqual(h(m[1].trim()), h(expected));
+}
+
+module.exports = { metricsEnabled, metricsTokenOk, getUser, canEdit, canImport, canCost, canCostEdit, canTarget, editorUpns, importerUpns, costingUpns, costingEditUpns, targetUpns, rolesFor, ROLE_EDITOR };

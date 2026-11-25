@@ -7,6 +7,7 @@
  * Routes
  *   /auth/login | /auth/callback | /auth/logout   Entra OpenID Connect
  *   /api/*                                        JSON API (handlers.js)
+ *   /api/metrics                                  read-only machine feed, METRICS_TOKEN bearer (no session)
  *   /*                                            static UI from web/
  *
  * Everything requires sign-in: this holds staff names, roles and the forecast,

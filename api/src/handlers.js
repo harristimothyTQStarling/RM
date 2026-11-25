@@ -4,15 +4,42 @@
  * Azure Functions and the local dev server are both thin adapters over these,
  * so what runs in CI is what runs in Azure.
  */
-const { getUser, canEdit, canImport, canCost, canCostEdit, canTarget } = require("./auth");
+const { getUser, canEdit, canImport, canCost, canCostEdit, canTarget, metricsEnabled, metricsTokenOk } = require("./auth");
 const store = require("./store");
 
 const json = (status, body) => ({ status, body });
 const UNAUTH = json(401, { error: "not signed in" });
 const FORBID = json(403, { error: "Planner.Editor role required" });
 
+/**
+ * GET /api/metrics — read-only monthly revenue + utilization for another
+ * service (server-to-server). Authenticated ONLY by the METRICS_TOKEN bearer
+ * secret: a session cookie neither grants nor is needed for it, and this
+ * branch always returns, so it opens no other route.
+ *   METRICS_TOKEN unset / under 32 chars -> 404 (feed disabled)
+ *   missing or wrong bearer token        -> 401
+ */
+async function metricsFeed(db, req) {
+  if (!metricsEnabled()) return json(404, { error: "no such route" });
+  if (!metricsTokenOk(req.headers || {})) return json(401, { error: "invalid or missing bearer token" });
+  if (req.method !== "GET") return json(405, { error: "GET only" });
+  const q = req.query || {};
+  const now = new Date();
+  let year = now.getUTCFullYear();
+  if (q.year !== undefined && q.year !== "") {
+    if (!/^\d{4}$/.test(String(q.year))) return json(400, { error: "year must be YYYY" });
+    year = Number(q.year);
+  }
+  const scenario = q.scenario ? String(q.scenario) : "baseline";
+  const [reference, plan] = await Promise.all([store.getReference(db), store.getPlan(db, scenario)]);
+  return json(200, require("./metrics").computeMetrics({ reference, plan, year, now }));
+}
+
 async function handle(db, req) {
   const { method, path } = req;
+  // Machine feed: its own bearer-token gate, decided before (and independent
+  // of) the session. Nothing below is reachable through it.
+  if (path === "/api/metrics") return metricsFeed(db, req);
   const q = req.query || {};
   const body = req.body || {};
   const user = getUser(req.headers || {});

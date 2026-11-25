@@ -58,6 +58,49 @@ working if Odoo is briefly unreachable.
 Sessions are a signed, HttpOnly, Secure, SameSite=Lax cookie lasting 10 hours. We
 request only `openid profile email` and never store Microsoft tokens.
 
+### Metrics feed (machine access)
+
+`GET /api/metrics` is a read-only, server-to-server feed of the company numbers
+another app (e.g. an EOS scorecard) pulls each week: per month, **revenue**
+(projected / actual / planned / target) and **utilization** (employees and
+contractors kept apart). It is computed in `api/src/metrics.js`, a port of the
+browser formulas over the same stored data the UI loads.
+
+| | |
+|---|---|
+| **Auth** | `Authorization: Bearer <METRICS_TOKEN>` only — no session cookie is needed, and a session alone is not accepted |
+| **Disabled** | `METRICS_TOKEN` unset or shorter than 32 characters ⇒ the route answers `404` |
+| **Wrong / missing token** | `401` |
+| **Scope** | the token opens this one GET route and nothing else; every other `/api/*` route still needs a signed-in session |
+| **Query** | `year` (YYYY, default: current UTC year) · `scenario` (default `baseline`, what the UI loads) |
+| **Rotate / revoke** | change or remove the variable |
+
+```bash
+curl -H "Authorization: Bearer $METRICS_TOKEN" "https://<your-domain>/api/metrics?year=2026"
+```
+
+Month semantics:
+
+- **past** — `actual` = `projected` = timesheet hours × realized rate + milestones
+  placed in the month (the Revenue vs Target tab's *Plan revenue* for a closed
+  month); `planned` = the forecast retained for that month × pair rates +
+  milestones. Utilization = actual hours ÷ capacity.
+- **future** — `projected` = `planned` = forecast hours × pair rates + milestones;
+  `actual` = 0. Utilization = forecast hours ÷ capacity.
+- **current** — a blend. `actual` = timesheet revenue synced so far this month;
+  `planned` = the pure plan the UI shows; `projected` = `actual` + plan T&M ×
+  (working days after `actualsThrough` ÷ working days in the month) + the month's
+  milestones, counted once. Utilization blends hours the same way.
+  `actualsThrough` follows the UI's timesheet rule — timesheets are due Mondays
+  for the prior week, so it is the Sunday before the most recent Monday. Until a
+  working day of the month is covered it is `null` and `projected` = `planned`.
+
+Capacity is 8h × weekdays minus company holidays, prorated day by day to hire and
+end dates (a per-person override is the full-month figure, prorated the same
+way); TBA pools have none. Known limits: the Odoo actuals cache is aggregated per
+month, so current-month `actual` cannot be cut exactly at `actualsThrough` (hours
+already logged for the not-yet-due week are included); "now" is UTC.
+
 ---
 
 ## Run it locally
@@ -95,6 +138,7 @@ api/src/oidc.js      Entra OIDC (PKCE, state/nonce, tenant lock, session cookie)
 api/src/auth.js      identity from the cookie + EDITOR_UPNS edit rights
 api/src/handlers.js  routing; framework-free (method, path, body) -> {status, body}
 api/src/store.js     the plan + optimistic concurrency + audit log
+api/src/metrics.js   GET /api/metrics: revenue + utilization per month (pure functions)
 api/src/db.js        sqlite (dev/test) | postgres (prod), one interface
 api/src/migrate.js   applies db/schema.postgres.sql on boot, idempotent
 db/                  schema.postgres.sql + schema.sqlite.sql (kept in step)
