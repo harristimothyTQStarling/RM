@@ -174,7 +174,11 @@ async function getReference(db) {
   // Non-billable projects (and their timesheet actuals) are hidden from the app
   // — see getPlan. Their rows stay cached so the filter is reversible.
   const [people, projects, opportunities, actuals, holidays, sync, milestones, overrides] = await Promise.all([
-    db.all("SELECT id, name, role, dept, type, hire_date, end_date FROM ref_person WHERE active = 1 ORDER BY name"),
+    // Departed people stay listed while the live plan still references them —
+    // flagged inactive so the UI can show "no longer with us" instead of
+    // silently dropping them (and their ghost forecast) from every view.
+    db.all("SELECT id, name, role, dept, type, hire_date, end_date, active FROM ref_person " +
+      "WHERE active = 1 OR EXISTS (SELECT 1 FROM allocation al WHERE al.resource_key = 'emp:' || ref_person.id) ORDER BY name"),
     db.all("SELECT id, name, client, billable, billing_type FROM ref_project WHERE active = 1 AND billable = 1 ORDER BY name"),
     db.all("SELECT id, name, client, stage, needs_project, expected_start, expected_months, expected_revenue, probability, tags FROM ref_opportunity WHERE active = 1 ORDER BY name"),
     db.all("SELECT employee_id, project_id, month, hours, bill_rate, revenue FROM ref_actual a WHERE NOT EXISTS (SELECT 1 FROM ref_project np WHERE np.billable = 0 AND np.id = a.project_id)"),
@@ -188,6 +192,7 @@ async function getReference(db) {
       id: p.id, name: p.name, role: p.role || "", dept: p.dept || "", type: p.type,
       hireDate: p.hire_date ? String(p.hire_date).slice(0, 10) : null,
       endDate: p.end_date ? String(p.end_date).slice(0, 10) : null,
+      active: p.active === true || Number(p.active) === 1,
     })),
     holidays: holidays.map(h => ({
       name: h.name || "", from: String(h.date_from).slice(0, 10), to: String(h.date_to || h.date_from).slice(0, 10),
@@ -225,6 +230,29 @@ async function getReference(db) {
   };
 }
 
+/* ------------------------------------------------- departed-person guard -- */
+/**
+ * New hours can't go to someone past their Odoo exit date — their remaining
+ * forecast can only be cleared (hours = 0 stays allowed, so ghost hours can be
+ * cleaned up). The exit MONTH itself still accepts hours: they worked part of
+ * it. Someone synced away (inactive) with no recorded exit date is treated as
+ * already gone. Server-side moves (reassignAllocations) don't pass through
+ * here — migrating history must keep working.
+ */
+async function departedCheck(db, resourceKey, month) {
+  const m = /^emp:(\d+)$/.exec(String(resourceKey || ""));
+  if (!m) return;
+  const p = await db.get("SELECT name, active, end_date FROM ref_person WHERE id = ?", [Number(m[1])]);
+  if (!p) return;
+  const act = p.active === true || Number(p.active) === 1;
+  const end = p.end_date ? String(p.end_date).slice(0, 10) : null;
+  const bad = (msg) => { const e = new Error(msg); e.code = "bad_request"; throw e; };
+  if (end && String(month).slice(0, 7) > end.slice(0, 7))
+    bad(`${p.name} is no longer with us (left ${end}) — hours after the exit month can only be cleared`);
+  if (!act && !end)
+    bad(`${p.name} is no longer with us — their remaining forecast can only be cleared`);
+}
+
 /* -------------------------------------------------------- write allocation -- */
 /** hours === 0 deletes the row: an empty cell and a 0h cell are the same thing. */
 async function putAllocation(db, user, a) {
@@ -236,6 +264,7 @@ async function putAllocation(db, user, a) {
   // closed opportunity must carry its full history.
   if (month < currentMonthStart()) throw new PastMonth(month.slice(0, 7));
   const hours = Number(a.hours) || 0;
+  if (hours > 0) await departedCheck(db, a.resourceKey, month);
   const expected = Number.isFinite(a.version) ? Number(a.version) : 0;
 
   const cur = await db.get(
@@ -644,6 +673,7 @@ async function transferHours(db, user, { fromKey, toKey, targetKey, moves, scena
       const amt = Number(mv.hours);
       if (!(amt > 0)) continue;
       if (month < cutoff) { const e = new PastMonth(month.slice(0, 7)); throw e; }
+      await departedCheck(db, toKey, month);        // no transferring work onto someone who left
       const src = await db.get("SELECT id, hours FROM allocation WHERE scenario=? AND resource_key=? AND target_key=? AND month=?",
         [scenario, fromKey, targetKey, month]);
       if (!src || Number(src.hours) < amt - 1e-9) {

@@ -155,7 +155,9 @@ async function readEmploymentDates(odoo, empIds) {
   catch { return new Map(); }
   if (!avail.date_version || !avail.employee_id) return new Map();
   const fields = ["employee_id", "date_version", ...(avail.departure_date ? ["departure_date"] : [])];
-  const rows = await odoo.searchRead("hr.version", [["employee_id", "in", empIds]], fields);
+  // active_test:false — an archived (departed) employee's version rows may be
+  // archived with them, and the departure_date lives exactly there.
+  const rows = await odoo.searchRead("hr.version", [["employee_id", "in", empIds]], fields, { context: { active_test: false } });
   const m = new Map();
   for (const r of rows) {
     const id = m2oId(r.employee_id); if (!id) continue;
@@ -433,6 +435,22 @@ async function backfillNames(db, odoo) {
       out.people++;
     }
   }
+  // Refresh employment dates for people no longer in the active roster but still
+  // referenced by the plan: their exit date drives the "no longer with us" guard,
+  // and the last roster sync that saw them predates their departure.
+  const inact = (await db.all("SELECT id FROM ref_person WHERE active = 0")).map((r) => Number(r.id));
+  const refd = new Set(ids(rkeys, "emp:"));
+  const want = inact.filter((id) => refd.has(id));
+  if (want.length) {
+    const dates = await readEmploymentDates(odoo, want);
+    for (const [id, e] of dates) {
+      if (!e.hire && !e.end) continue;
+      await db.run("UPDATE ref_person SET hire_date = COALESCE(?, hire_date), end_date = COALESCE(?, end_date) WHERE id = ?",
+        [e.hire || null, e.end || null, id]);
+      out.dates = (out.dates || 0) + 1;
+    }
+  }
+
   const haveOpp = new Set((await db.all("SELECT id FROM ref_opportunity")).map((r) => Number(r.id)));
   const missOpp = ids(tkeys, "crm:").filter((id) => !haveOpp.has(id));
   if (missOpp.length) {
