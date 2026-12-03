@@ -2265,7 +2265,7 @@ function crmInPlan(jid){
    start day: 4 months × $100k starting mid-month → 12.5 / 25 / 25 / 25 / 12.5. */
 const PIPE_BUCKETS=["Commit","Expected","Upside","Untagged"];
 let PIPE_MODE="full"; try{ PIPE_MODE=localStorage.getItem("tqs-rm-pipemode")==="weighted"?"weighted":"full"; }catch(e){}
-let tgOpen=new Set();   // Revenue vs Target: expanded drill rows ("crmF", "pipe:<bucket>")
+let tgOpen=new Set();   // Revenue vs Target: expanded drill rows ("prj", "crmF", "pipe:<bucket>")
 function tagBucket(tags){
   const t=(tags||[]).map(x=>String(x).toLowerCase());
   if(t.some(x=>x.includes("commit"))) return "Commit";
@@ -2386,6 +2386,21 @@ function renderTargets(){
   const crmDrill=tgOpen.has("crmF")? crmDeals.map(g=>
     dealRow(`<span class="badge crm">CRM</span> ${esc(g.pr?g.pr.name:g.jid)}${g.pr&&g.pr.client?`<div class="muted" style="font-size:11px">${esc(g.pr.client)}</div>`:""}`,g.months)).join("") : "";
 
+  // Delivery projects per project (alloc × rate; milestone projects use their schedule)
+  const prjList=(()=>{ const m=new Map();
+    allPeople().forEach(p=>personProjects(p.id).forEach(j=>{ if(String(j).startsWith("crm-")||isMsProj(j)) return;
+      MKEYS.forEach(k=>{ const v=alloc(p.id,j,k)*rateAt(p.id,j,k); if(!v) return;
+        const g=m.get(String(j))||{jid:String(j),months:{}};
+        g.months[k]=(g.months[k]||0)+v; m.set(String(j),g); }); }));
+    ALL_PROJECTS.forEach(pr=>{ if(!isMsProj(pr.id)) return;
+      MKEYS.forEach(k=>{ const v=msRev(pr.id,k); if(!v) return;
+        const g=m.get(String(pr.id))||{jid:String(pr.id),months:{}};
+        g.ms=true; g.months[k]=(g.months[k]||0)+v; m.set(String(pr.id),g); }); });
+    return [...m.values()].map(g=>({...g,total:Object.values(g.months).reduce((s,x)=>s+x,0),pr:projById(g.jid)}))
+      .sort((a,b)=>b.total-a.total); })();
+  const prjDrill=tgOpen.has("prj")? prjList.map(g=>
+    dealRow(`${g.ms?`<span class="badge ms">Milestone</span> `:""}${esc(g.pr?g.pr.name:g.jid)}${g.pr&&g.pr.client?`<div class="muted" style="font-size:11px">${esc(g.pr.client)}</div>`:""}`,g.months)).join("") : "";
+
   const pipeRows=PIPE_BUCKETS.filter(b=>pipe.deals[b]>0).map(b=>
     toggleRow("pipe:"+b, `<span class="muted">· ${b} <span style="font-weight:400">(${pipe.deals[b]} deal${pipe.deals[b]===1?"":"s"})</span></span>`, k=>pB(b,k))
     + (tgOpen.has("pipe:"+b)? pipe.perDeal.filter(d=>d.bucket===b).sort((x,z)=>z.total-x.total)
@@ -2401,7 +2416,8 @@ function renderTargets(){
     `<div class="scroll"><table class="pivot">${pivotHead("Revenue")}<tbody>`+
     row("Target",tgtCells,tgtY,money0(totT),"grp")+
     moneyRow("Plan revenue",k=>revs[k],"grp")+
-    moneyRow(`<span class="muted">· Projects</span>`,k=>split[k].prj)+
+    toggleRow("prj",`<span class="muted">· Projects <span style="font-weight:400">(${prjList.length})</span></span>`,k=>split[k].prj)+
+    prjDrill+
     toggleRow("crmF",`<span class="muted">· CRM forecasts <span style="font-weight:400">(${crmDeals.length} deal${crmDeals.length===1?"":"s"})</span></span>`,k=>split[k].crm)+
     crmDrill+
     moneyRow(pipeLabel,k=>pM(k),"grp")+
