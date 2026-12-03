@@ -362,9 +362,10 @@ async function readMilestones(odoo) {
       .forEach((t) => { const id = m2oId(t.project_id); if (id) projectIds.add(id); });
   } catch { /* ditto */ }
 
-  const avail = await odoo.hasFields("project.milestone", ["quantity_percentage"]);
+  const avail = await odoo.hasFields("project.milestone", ["quantity_percentage", "deadline"]);
   const fields = ["name", "project_id", "sale_line_id", "is_reached",
-    ...(avail.quantity_percentage ? ["quantity_percentage"] : [])];
+    ...(avail.quantity_percentage ? ["quantity_percentage"] : []),
+    ...(avail.deadline ? ["deadline"] : [])];
   const mss = await odoo.searchRead("project.milestone", [["sale_line_id", "in", solIds]], fields);
   const milestones = mss
     .map((m) => {
@@ -375,6 +376,9 @@ async function readMilestones(odoo) {
         name: String(m.name || "").replace(/\s+/g, " ").trim(),
         amount: Math.round(pct * (valBySol.get(m2oId(m.sale_line_id)) || 0) * 100) / 100,
         reached: !!m.is_reached,
+        // The Odoo due date: the planner's DEFAULT month placement — an in-app
+        // placement overrides it, see getReference.
+        deadline: m.deadline ? String(m.deadline).slice(0, 10) : null,
       };
     })
     .filter((m) => m.project_id);
@@ -557,7 +561,7 @@ async function syncAll(db, odoo, { actualsFrom, actualsTo } = {}) {
   try {
     const ms = await readMilestones(odoo);
     msProjects = ms.projectIds;
-    out.ref_milestone = await replaceAll(db, "ref_milestone", ms.milestones, ["id", "project_id", "name", "amount", "reached"]);
+    out.ref_milestone = await replaceAll(db, "ref_milestone", ms.milestones, ["id", "project_id", "name", "amount", "reached", "deadline"]);
   } catch (e) { out.ref_milestone = `skipped (${e.message})`; }
   if (msProjects) {
     projects.forEach((p) => { p.billing_type = msProjects.has(p.id) ? "milestone" : "tm"; });

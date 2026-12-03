@@ -42,6 +42,7 @@ function sqliteDriver(file) {
     "ALTER TABLE ref_opportunity ADD COLUMN expected_revenue REAL NOT NULL DEFAULT 0",
     "ALTER TABLE ref_opportunity ADD COLUMN probability REAL NOT NULL DEFAULT 0",
     "ALTER TABLE ref_opportunity ADD COLUMN tags TEXT NOT NULL DEFAULT ''",
+    "ALTER TABLE ref_milestone ADD COLUMN deadline TEXT",
   ]) { try { db.exec(sql); } catch { /* column already exists */ } }
   return {
     kind: "sqlite",

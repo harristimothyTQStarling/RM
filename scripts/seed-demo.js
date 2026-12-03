@@ -46,13 +46,14 @@ const run = (sql, p) => db.run(sql, p);
     await run("INSERT INTO ref_project (id,name,client,billable,active,billing_type) VALUES (?,?,?,?,1,?)", [id, name, client, billable, btype]);
 
   const milestones = [
-    [1, 105, "Phase 0-1: Enablement & Requirements", 0, 1],
-    [2, 105, "Phase 2: Data Shaping & Validation", 46500, 0],
-    [3, 105, "Phase 3: Configuration & Wave Execution", 27000, 0],
-    [4, 105, "SOW Execution", 38500, 0],
+    // [id, project, name, amount, reached, odoo due date (default placement)]
+    [1, 105, "Phase 0-1: Enablement & Requirements", 0, 1, "2026-11-30"],
+    [2, 105, "Phase 2: Data Shaping & Validation", 46500, 0, "2027-01-15"],
+    [3, 105, "Phase 3: Configuration & Wave Execution", 27000, 0, null],
+    [4, 105, "SOW Execution", 38500, 0, "2027-03-31"],
   ];
-  for (const [id, pid2, name, amount, reached] of milestones)
-    await run("INSERT INTO ref_milestone (id,project_id,name,amount,reached) VALUES (?,?,?,?,?)", [id, pid2, name, amount, reached]);
+  for (const [id, pid2, name, amount, reached, deadline] of milestones)
+    await run("INSERT INTO ref_milestone (id,project_id,name,amount,reached,deadline) VALUES (?,?,?,?,?,?)", [id, pid2, name, amount, reached, deadline]);
 
   const opps = [
     [201, "Adventure Works - SPM Implementation", "Adventure Works", "Negotiate", 1, 0, "2026-09-01", 4, 260000, 60, "Commit"],

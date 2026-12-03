@@ -184,7 +184,7 @@ async function getReference(db) {
     db.all("SELECT employee_id, project_id, month, hours, bill_rate, revenue FROM ref_actual a WHERE NOT EXISTS (SELECT 1 FROM ref_project np WHERE np.billable = 0 AND np.id = a.project_id)"),
     db.all("SELECT id, name, date_from, date_to FROM ref_holiday ORDER BY date_from"),
     db.all("SELECT source, synced_at, row_count, ok, message FROM sync_state"),
-    db.all("SELECT m.id, m.project_id, m.name, m.amount, m.reached, mm.month FROM ref_milestone m LEFT JOIN milestone_month mm ON mm.milestone_id = m.id ORDER BY m.id"),
+    db.all("SELECT m.id, m.project_id, m.name, m.amount, m.reached, m.deadline, mm.month FROM ref_milestone m LEFT JOIN milestone_month mm ON mm.milestone_id = m.id ORDER BY m.id"),
     db.all("SELECT target_key, btype FROM billing_override"),
   ]);
   return {
@@ -203,9 +203,14 @@ async function getReference(db) {
       return { id: p.id, name: p.name, client: p.client || "", billable: !!p.billable,
         billingType: (ov && ov.btype) || p.billing_type || "tm" };
     }),
+    // month = the EFFECTIVE placement: an in-app placement wins, else the Odoo
+    // due date's month. `placed` says which one it was, so the UI can label it.
     milestones: milestones.map(m => ({
       id: m.id, projectId: m.project_id, name: m.name || "", amount: Number(m.amount) || 0,
-      reached: !!m.reached, month: m.month ? String(m.month).slice(0, 7) : null,
+      reached: !!m.reached,
+      deadline: m.deadline ? String(m.deadline).slice(0, 10) : null,
+      placed: !!m.month,
+      month: m.month ? String(m.month).slice(0, 7) : (m.deadline ? String(m.deadline).slice(0, 7) : null),
     })),
     billingOverrides: overrides.reduce((acc, o) => { acc[o.target_key] = o.btype; return acc; }, {}),
     opportunities: opportunities.map(o => {

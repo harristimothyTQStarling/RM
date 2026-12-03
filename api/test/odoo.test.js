@@ -82,8 +82,8 @@ test("readMilestones detects milestone projects and prices their milestones", as
   const out = await readMilestones(fakeOdoo);
   assert.deepEqual([...out.projectIds].sort(), [128, 131], "projects found via sale_line_id AND tasks");
   assert.deepEqual(out.milestones, [
-    { id: 2, project_id: 128, name: "", amount: 46500, reached: false },
-    { id: 3, project_id: 128, name: "", amount: 13500, reached: true },
+    { id: 2, project_id: 128, name: "", amount: 46500, reached: false, deadline: null },
+    { id: 3, project_id: 128, name: "", amount: 13500, reached: true, deadline: null },
   ], "amount = quantity_percentage × line value; reached carried");
 });
 

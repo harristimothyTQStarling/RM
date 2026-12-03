@@ -191,8 +191,10 @@ CREATE TABLE IF NOT EXISTS ref_milestone (
   project_id INT          NOT NULL,
   name       VARCHAR(256) NOT NULL DEFAULT '',
   amount     NUMERIC(12,2) NOT NULL DEFAULT 0,   -- quantity_percentage x line price x qty
-  reached    SMALLINT     NOT NULL DEFAULT 0
+  reached    SMALLINT     NOT NULL DEFAULT 0,
+  deadline   DATE                                 -- odoo due date; default month placement
 );
+ALTER TABLE ref_milestone ADD COLUMN IF NOT EXISTS deadline DATE;
 
 -- App-owned placement of a synced milestone into a forecast month.
 CREATE TABLE IF NOT EXISTS milestone_month (

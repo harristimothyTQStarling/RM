@@ -48,6 +48,25 @@ test("milestone month placement: set, move, clear; editors only; validated", asy
   assert.deepEqual(log.map(l => l.action), ["schedule", "schedule"], "placements audited");
 });
 
+test("odoo due date is the default placement; in-app placement overrides it", async () => {
+  const db = fresh(); seed(db);
+  await db.run("INSERT INTO ref_milestone (id,project_id,name,amount,reached,deadline) VALUES (4,128,'Phase 4',20000,0,?)", [fm(2) + "-15"]);
+
+  let ref = await store.getReference(db);
+  let m4 = ref.milestones.find(m => m.id === 4);
+  assert.deepEqual({ month: m4.month, placed: m4.placed, deadline: m4.deadline },
+    { month: fm(2), placed: false, deadline: fm(2) + "-15" }, "falls back to the due date's month");
+  assert.equal(ref.milestones.find(m => m.id === 2).month, null, "no due date + no placement = unscheduled");
+
+  await call(db, "PUT", "/api/milestone/month", { milestoneId: 4, month: fm(5) }, TIM);
+  m4 = (await store.getReference(db)).milestones.find(m => m.id === 4);
+  assert.deepEqual({ month: m4.month, placed: m4.placed }, { month: fm(5), placed: true }, "placement wins over the due date");
+
+  await call(db, "PUT", "/api/milestone/month", { milestoneId: 4, month: null }, TIM);
+  m4 = (await store.getReference(db)).milestones.find(m => m.id === 4);
+  assert.deepEqual({ month: m4.month, placed: m4.placed }, { month: fm(2), placed: false }, "clearing reverts to the due date");
+});
+
 test("billing type: sync detection serves projects, override forces any target", async () => {
   const db = fresh(); seed(db);
   let ref = await store.getReference(db);
