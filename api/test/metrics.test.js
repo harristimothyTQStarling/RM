@@ -300,8 +300,7 @@ test("the feed reads the stored reference and plan", async () => {
   await db.run("INSERT INTO ref_project (id,name,client,billable,active,billing_type) VALUES (101,'T&M','',1,1,'tm')");
   await db.run("INSERT INTO ref_project (id,name,client,billable,active,billing_type) VALUES (105,'Fixed','',1,1,'milestone')");
   await db.run("INSERT INTO ref_project (id,name,client,billable,active,billing_type) VALUES (104,'Internal','',0,1,'tm')");
-  await db.run("INSERT INTO ref_milestone (id,project_id,name,amount,reached) VALUES (1,105,'Phase 1',12000,0)");
-  await db.run("INSERT INTO milestone_month (milestone_id,month,updated_by,updated_at) VALUES (1,?,'t','t')", [`${y}-03-01`]);
+  await db.run("INSERT INTO ref_milestone (id,project_id,name,amount,reached,deadline) VALUES (1,105,'Phase 1',12000,0,?)", [`${y}-03-15`]);
   const alloc = (r, t, h) => db.run(
     "INSERT INTO allocation (scenario,resource_key,target_key,month,hours,updated_by,updated_at,version) VALUES ('baseline',?,?,?,?,'t','t',1)", [r, t, `${y}-03-01`, h]);
   await alloc("emp:1", "prj:101", 100); await alloc("emp:2", "prj:101", 40); await alloc("emp:1", "prj:104", 30);

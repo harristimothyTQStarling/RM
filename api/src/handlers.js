@@ -284,10 +284,9 @@ async function handle(db, req) {
       return json(200, await store.putTarget(db, user, body));
     }
     if (method === "PUT" && path === "/api/milestone/month") {
-      // Place a synced milestone's revenue in a forecast month (null clears).
-      if (!Number.isInteger(Number(body.milestoneId))) return json(400, { error: "milestoneId required" });
-      if (body.month != null && !/^\d{4}-\d{2}(-\d{2})?$/.test(String(body.month))) return json(400, { error: "month must be YYYY-MM" });
-      return json(200, await store.putMilestoneMonth(db, user, body));
+      // Gone deliberately: milestone revenue lands in the Odoo due date's month,
+      // with no in-app override — a wrong month is fixed in Odoo, then synced.
+      return json(410, { error: "milestone months follow the Odoo due date — set the date in Odoo and sync" });
     }
     if (method === "PUT" && path === "/api/billing-type") {
       // Force a project/opportunity's billing type; null returns to auto.

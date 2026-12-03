@@ -211,6 +211,7 @@
   .msched .msrow .nm{min-width:0;flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
   .msched .msrow .amt{font-variant-numeric:tabular-nums;font-weight:600;flex:none;}
   .msched .msrow select{font-size:11.5px;padding:3px 5px;border:1px solid var(--line-strong);border-radius:6px;background:var(--surface);color:var(--ink);}
+  .msched .msrow .msdue{font-size:11.5px;flex:none;font-variant-numeric:tabular-nums;}
   .msched .mshd{display:flex;align-items:center;gap:8px;font-size:11.5px;color:var(--muted);}
   body.viewer .msched select,body.viewer .msched [data-btype]{display:none!important;}
   .badge.np{background:var(--u-full-wash,#fbe9d0);color:var(--u-full-ink,#8a4b00);border:1px solid currentColor;cursor:help;}
@@ -1636,27 +1637,23 @@ function projectBody(pr){
     `<option value=""${!btOv?" selected":""}>Auto</option><option value="tm"${btOv==="tm"?" selected":""}>T&amp;M</option><option value="milestone"${btOv==="milestone"?" selected":""}>Milestone</option></select></label>` : "";
   return mapBanner+msPanel+rows+`<div class="addproj"><select data-addres="${String(pr.id)}"><option value="">+ Add resource…</option>${opts}${seatOpts}</select>${btCtl}</div>`;
 }
-/* Fixed-fee schedule strip: the project's synced milestones, each placed into a
-   forecast month by the planner. Revenue views read exactly this placement. */
-function msMonthOpts(ms){
-  // The blank option = "follow the Odoo due date" when one exists. An explicit
-  // month is an in-app override; a milestone with neither stays unscheduled.
-  const sel = ms.placed ? ms.month : "";
-  const blank = ms.deadline ? `Auto — Odoo due date (${esc(ms.deadline)})` : "— not scheduled —";
-  return `<option value=""${sel===""?" selected":""}>${blank}</option>`+
-    MONTHS.map(m=>`<option value="${m.key}"${sel===m.key?" selected":""}>${m.label}</option>`).join("");
-}
+/* Fixed-fee schedule strip: the project's synced milestones. The month each
+   milestone's revenue lands in IS its Odoo due date's month — read-only here;
+   a wrong or missing date is fixed in Odoo, then synced. */
 function msSchedHtml(pr){
   const list=msOf(pr.id);
   const tot=list.reduce((s,m)=>s+m.amount,0);
-  const unsch=list.filter(m=>!m.month||!MKEYS.includes(m.month)).length;   // incl. due dates outside the plan window
+  const unsch=list.filter(m=>!m.month||!MKEYS.includes(m.month)).length;   // no due date, or one outside the plan window
+  const mLabel=k=>{ const mo=MONTHS.find(x=>x.key===k); return mo?mo.label:k; };
   const rows=list.map(m=>`<div class="msrow">`+
-    `<span class="nm" title="${esc(m.name)}${m.deadline?` · due ${m.deadline}`:""}">${m.reached?"✓ ":""}${esc(m.name)||("Milestone "+m.id)}${m.reached?` <span class="muted">(reached in Odoo)</span>`:""}</span>`+
+    `<span class="nm" title="${esc(m.name)}">${m.reached?"✓ ":""}${esc(m.name)||("Milestone "+m.id)}${m.reached?` <span class="muted">(reached in Odoo)</span>`:""}</span>`+
     `<span class="amt">${money(m.amount)}</span>`+
-    `<select data-msmonth="${m.id}"${canEdit()?"":" disabled"} title="Month this milestone's revenue lands in the forecast — defaults to the Odoo due date; pick a month to override">${msMonthOpts(m)}</select>`+
+    (m.deadline
+      ? `<span class="msdue" title="Due ${esc(m.deadline)} in Odoo — revenue lands in this month. To change it, change the due date in Odoo and sync.">${mLabel(m.month)} <span class="muted">· due ${esc(m.deadline)}</span>${MKEYS.includes(m.month)?"":` <b title="Outside the ${YEARS[0]}–${YEARS[YEARS.length-1]} plan window — not counted in any plan month">outside plan window</b>`}</span>`
+      : `<span class="msdue muted" title="No due date on this milestone in Odoo — its revenue is in no plan month until a date is set there and a sync runs">— no due date in Odoo —</span>`)+
   `</div>`).join("");
   return `<div class="msched"><div class="mshd"><span class="badge ms">Milestone</span><b>Fixed-fee schedule</b> · ${money(tot)} total`+
-    (list.length? (unsch?` · <b>${unsch} unscheduled</b> — that revenue is not in the plan until placed`:" · all scheduled") : "")+
+    (list.length? (unsch?` · <b>${unsch} not in the plan</b> — missing due date in Odoo (or outside the plan window)`:" · all scheduled by Odoo due date") : "")+
     ` · hours below are staffing only</div>`+
     (list.length? rows : `<div class="msrow" style="color:var(--muted)">No milestones synced from Odoo yet — they appear after the sale order's milestones exist and a sync runs.</div>`)+
   `</div>`;
@@ -3295,16 +3292,6 @@ document.getElementById("viewRoot").addEventListener("change",e=>{
       .then(()=>{ status("Saved"); keepScroll(renderTargets); })
       .catch(e=>{ toast("Target not saved: "+e.message); bootstrap(); });
     return;
-  }
-  if(el.dataset.msmonth!==undefined){ // place a fixed-fee milestone's revenue in a month
-    if(!canEdit()) return;
-    const id=Number(el.dataset.msmonth), month=el.value||null;
-    // Clearing the override falls back to the Odoo due date's month (if any).
-    const m=MILESTONES.find(x=>x.id===id);
-    if(m){ m.placed=!!month; m.month=month||(m.deadline?m.deadline.slice(0,7):null); }
-    api("PUT","/api/milestone/month",{milestoneId:id, month})
-      .then(()=>status("Saved")).catch(e=>{ toast("Milestone not saved: "+e.message); bootstrap(); });
-    keepScroll(render); renderKpis(); return;
   }
   if(el.dataset.btype!==undefined){ // force / un-force a target's billing model
     if(!canEdit()) return;

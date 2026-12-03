@@ -123,25 +123,9 @@ async function putProposedHire(db, user, p) {
   return { name };
 }
 
-/* ------------------------------------------------- milestone billing plan -- */
-/** Place a synced milestone's revenue in a forecast month (null clears it). */
-async function putMilestoneMonth(db, user, m) {
-  const id = Number(m.milestoneId);
-  const ms = await db.get("SELECT id, name FROM ref_milestone WHERE id = ?", [id]);
-  if (!ms) { const e = new Error("no such milestone"); e.code = "bad_request"; throw e; }
-  const cur = await db.get("SELECT milestone_id, month FROM milestone_month WHERE milestone_id = ?", [id]);
-  const old = cur ? String(cur.month).slice(0, 7) : null;
-  if (!m.month) {
-    if (cur) { await db.run("DELETE FROM milestone_month WHERE milestone_id = ?", [id]);
-      await audit(db, user.upn, "milestone", String(id), "unschedule", old, null); }
-    return { month: null };
-  }
-  const month = monthKey(m.month);
-  if (cur) await db.run("UPDATE milestone_month SET month=?, updated_by=?, updated_at=? WHERE milestone_id=?", [month, user.upn, nowIso(), id]);
-  else await db.run("INSERT INTO milestone_month (milestone_id, month, updated_by, updated_at) VALUES (?,?,?,?)", [id, month, user.upn, nowIso()]);
-  if (old !== month.slice(0, 7)) await audit(db, user.upn, "milestone", String(id), "schedule", old, month.slice(0, 7));
-  return { month: month.slice(0, 7) };
-}
+/* Milestone months are NOT editable in the app: each milestone's revenue lands
+   in its Odoo due date's month, full stop — fix a date by fixing it in Odoo.
+   (The legacy milestone_month table and its audit rows remain, unread.) */
 
 /** Force a target's billing type ('tm' | 'milestone'); null returns to auto. */
 async function putBillingType(db, user, b) {
@@ -184,7 +168,7 @@ async function getReference(db) {
     db.all("SELECT employee_id, project_id, month, hours, bill_rate, revenue FROM ref_actual a WHERE NOT EXISTS (SELECT 1 FROM ref_project np WHERE np.billable = 0 AND np.id = a.project_id)"),
     db.all("SELECT id, name, date_from, date_to FROM ref_holiday ORDER BY date_from"),
     db.all("SELECT source, synced_at, row_count, ok, message FROM sync_state"),
-    db.all("SELECT m.id, m.project_id, m.name, m.amount, m.reached, m.deadline, mm.month FROM ref_milestone m LEFT JOIN milestone_month mm ON mm.milestone_id = m.id ORDER BY m.id"),
+    db.all("SELECT id, project_id, name, amount, reached, deadline FROM ref_milestone ORDER BY id"),
     db.all("SELECT target_key, btype FROM billing_override"),
   ]);
   return {
@@ -203,14 +187,13 @@ async function getReference(db) {
       return { id: p.id, name: p.name, client: p.client || "", billable: !!p.billable,
         billingType: (ov && ov.btype) || p.billing_type || "tm" };
     }),
-    // month = the EFFECTIVE placement: an in-app placement wins, else the Odoo
-    // due date's month. `placed` says which one it was, so the UI can label it.
+    // month = the Odoo due date's month, the only placement there is. A
+    // milestone without a due date is unscheduled until one is set in Odoo.
     milestones: milestones.map(m => ({
       id: m.id, projectId: m.project_id, name: m.name || "", amount: Number(m.amount) || 0,
       reached: !!m.reached,
       deadline: m.deadline ? String(m.deadline).slice(0, 10) : null,
-      placed: !!m.month,
-      month: m.month ? String(m.month).slice(0, 7) : (m.deadline ? String(m.deadline).slice(0, 7) : null),
+      month: m.deadline ? String(m.deadline).slice(0, 7) : null,
     })),
     billingOverrides: overrides.reduce((acc, o) => { acc[o.target_key] = o.btype; return acc; }, {}),
     opportunities: opportunities.map(o => {
@@ -1005,4 +988,4 @@ async function getChanges(db, from, to) {
       oldValue: e.old_value == null ? null : String(e.old_value), newValue: e.new_value == null ? null : String(e.new_value) })) };
 }
 
-module.exports = { getPlan, getReference, putAllocation, putAllocations, reassignAllocations, mapOpportunityToProject, putCapacity, putRate, putTbh, deleteTbh, shiftTbhForecast, moveTbaTarget, transferHours, normalizeTbaPools, roleSlug, tbaName, normShore, putImportMap, putProposedHire, putMilestoneMonth, putBillingType, putTarget, takeSnapshot, getChanges, Conflict, PastMonth, monthKey, currentMonthStart };
+module.exports = { getPlan, getReference, putAllocation, putAllocations, reassignAllocations, mapOpportunityToProject, putCapacity, putRate, putTbh, deleteTbh, shiftTbhForecast, moveTbaTarget, transferHours, normalizeTbaPools, roleSlug, tbaName, normShore, putImportMap, putProposedHire, putBillingType, putTarget, takeSnapshot, getChanges, Conflict, PastMonth, monthKey, currentMonthStart };

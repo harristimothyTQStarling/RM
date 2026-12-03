@@ -184,19 +184,19 @@ CREATE TABLE IF NOT EXISTS ref_project (
 );
 
 -- Fixed-fee milestones synced read-only from Odoo (project.milestone joined to
--- its sale order line for the amount). Which MONTH a milestone's revenue lands
--- in is planner knowledge, not Odoo's — that lives in milestone_month below.
+-- its sale order line for the amount). A milestone's revenue lands in its Odoo
+-- due date's month — no in-app override.
 CREATE TABLE IF NOT EXISTS ref_milestone (
   id         INT          PRIMARY KEY,           -- odoo project_milestone.id
   project_id INT          NOT NULL,
   name       VARCHAR(256) NOT NULL DEFAULT '',
   amount     NUMERIC(12,2) NOT NULL DEFAULT 0,   -- quantity_percentage x line price x qty
   reached    SMALLINT     NOT NULL DEFAULT 0,
-  deadline   DATE                                 -- odoo due date; default month placement
+  deadline   DATE                                 -- odoo due date; THE month placement
 );
 ALTER TABLE ref_milestone ADD COLUMN IF NOT EXISTS deadline DATE;
 
--- App-owned placement of a synced milestone into a forecast month.
+-- LEGACY (no longer read): in-app placement from before due dates were synced.
 CREATE TABLE IF NOT EXISTS milestone_month (
   milestone_id INT         PRIMARY KEY,          -- ref_milestone.id
   month        DATE        NOT NULL,

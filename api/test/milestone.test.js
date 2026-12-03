@@ -1,10 +1,10 @@
 "use strict";
 /**
  * Milestone billing — the contract:
- *   - ref_milestone is a read-only Odoo snapshot; WHICH month a milestone's
- *     revenue lands in is app-side (milestone_month, editor-set)
+ *   - ref_milestone is a read-only Odoo snapshot; a milestone's revenue lands
+ *     in its Odoo due date's month, with NO in-app override
  *   - billing type: sync-detected on projects, editor override on any target
- *   - getReference merges both so the UI gets billingType + placed milestones
+ *   - getReference merges both so the UI gets billingType + scheduled milestones
  */
 const test = require("node:test");
 const assert = require("node:assert");
@@ -23,48 +23,25 @@ function seed(db) {
   db.run("INSERT INTO ref_milestone (id,project_id,name,amount,reached) VALUES (3,128,'Phase 3',27000,1)");
 }
 
-test("milestone month placement: set, move, clear; editors only; validated", async () => {
-  const db = fresh(); seed(db);
-  const mon = fm(1);
-
-  assert.equal((await call(db, "PUT", "/api/milestone/month", { milestoneId: 2, month: mon }, JANE)).status, 403, "viewers cannot schedule");
-  assert.equal((await call(db, "PUT", "/api/milestone/month", { milestoneId: 999, month: mon }, TIM)).status, 400, "unknown milestone rejected");
-  assert.equal((await call(db, "PUT", "/api/milestone/month", { milestoneId: 2, month: "nope" }, TIM)).status, 400, "bad month rejected");
-
-  const r = await call(db, "PUT", "/api/milestone/month", { milestoneId: 2, month: mon }, TIM);
-  assert.deepEqual({ s: r.status, m: r.body.month }, { s: 200, m: mon });
-
-  let ref = await store.getReference(db);
-  assert.equal(ref.milestones.find(m => m.id === 2).month, mon, "placement reaches the UI");
-  assert.equal(ref.milestones.find(m => m.id === 3).month, null, "unscheduled milestone has no month");
-  assert.deepEqual(ref.milestones.map(m => [m.id, m.amount, m.reached]), [[2, 46500, false], [3, 27000, true]]);
-
-  const mon2 = fm(3);
-  await call(db, "PUT", "/api/milestone/month", { milestoneId: 2, month: mon2 }, TIM);
-  await call(db, "PUT", "/api/milestone/month", { milestoneId: 3, month: null }, TIM);   // clearing the unset one is a no-op
-  ref = await store.getReference(db);
-  assert.equal(ref.milestones.find(m => m.id === 2).month, mon2, "moved");
-  const log = await db.all("SELECT action, old_value, new_value FROM audit_log WHERE entity='milestone'");
-  assert.deepEqual(log.map(l => l.action), ["schedule", "schedule"], "placements audited");
-});
-
-test("odoo due date is the default placement; in-app placement overrides it", async () => {
+test("milestone months follow the Odoo due date; no in-app override exists", async () => {
   const db = fresh(); seed(db);
   await db.run("INSERT INTO ref_milestone (id,project_id,name,amount,reached,deadline) VALUES (4,128,'Phase 4',20000,0,?)", [fm(2) + "-15"]);
 
   let ref = await store.getReference(db);
-  let m4 = ref.milestones.find(m => m.id === 4);
-  assert.deepEqual({ month: m4.month, placed: m4.placed, deadline: m4.deadline },
-    { month: fm(2), placed: false, deadline: fm(2) + "-15" }, "falls back to the due date's month");
-  assert.equal(ref.milestones.find(m => m.id === 2).month, null, "no due date + no placement = unscheduled");
+  const m4 = ref.milestones.find(m => m.id === 4);
+  assert.deepEqual({ month: m4.month, deadline: m4.deadline },
+    { month: fm(2), deadline: fm(2) + "-15" }, "revenue lands in the due date's month");
+  assert.equal(ref.milestones.find(m => m.id === 2).month, null, "no due date = unscheduled");
+  assert.deepEqual(ref.milestones.map(m => [m.id, m.amount, m.reached]), [[2, 46500, false], [3, 27000, true], [4, 20000, false]]);
 
-  await call(db, "PUT", "/api/milestone/month", { milestoneId: 4, month: fm(5) }, TIM);
-  m4 = (await store.getReference(db)).milestones.find(m => m.id === 4);
-  assert.deepEqual({ month: m4.month, placed: m4.placed }, { month: fm(5), placed: true }, "placement wins over the due date");
+  // The old placement endpoint is gone deliberately (viewers still 403 first).
+  assert.equal((await call(db, "PUT", "/api/milestone/month", { milestoneId: 4, month: fm(5) }, TIM)).status, 410);
+  assert.equal((await call(db, "PUT", "/api/milestone/month", { milestoneId: 4, month: fm(5) }, JANE)).status, 403);
 
-  await call(db, "PUT", "/api/milestone/month", { milestoneId: 4, month: null }, TIM);
-  m4 = (await store.getReference(db)).milestones.find(m => m.id === 4);
-  assert.deepEqual({ month: m4.month, placed: m4.placed }, { month: fm(2), placed: false }, "clearing reverts to the due date");
+  // Legacy milestone_month rows (from when placement was in-app) are ignored.
+  await db.run("INSERT INTO milestone_month (milestone_id, month, updated_by, updated_at) VALUES (4,?,'x','x')", [fm(5) + "-01"]);
+  ref = await store.getReference(db);
+  assert.equal(ref.milestones.find(m => m.id === 4).month, fm(2), "due date still wins");
 });
 
 test("billing type: sync detection serves projects, override forces any target", async () => {
