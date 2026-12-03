@@ -96,12 +96,15 @@ test("reference lists a departed person only while the plan references them", as
   const rk = await seedLeaver(db, 903);                         // inactive, no allocations yet
   await db.run("INSERT INTO ref_person (id, name, role, dept, type, active) VALUES (904,'Unreferenced Leaver','','','employee',0)");
   await db.run("INSERT INTO ref_person (id, name, role, dept, type, active) VALUES (905,'Active Person','','','employee',1)");
+  await db.run("INSERT INTO ref_person (id, name, role, dept, type, active) VALUES (906,'Timesheet-Only Leaver','','','employee',0)");
   await db.run("INSERT INTO allocation (scenario, resource_key, target_key, month, hours, updated_by, updated_at, version) VALUES ('baseline',?,?,?,10,'x','2026-01-01',1)",
     [rk, "prj:119", fm(1) + "-01"]);
+  await db.run("INSERT INTO ref_actual (employee_id, project_id, month, hours, bill_rate, revenue) VALUES (906, 119, ?, 12, 150, 1800)", [fm(0) + "-01"]);
   const ref = await call(db, "GET", "/api/reference");
   const ids = ref.body.people.map(p => p.id);
   assert.ok(ids.includes(903), "departed with plan hours is listed");
-  assert.ok(!ids.includes(904), "departed with no plan hours is not");
+  assert.ok(!ids.includes(904), "departed with no plan hours and no actuals is not");
+  assert.ok(ids.includes(906), "departed with only timesheet actuals is listed");
   const leaver = ref.body.people.find(p => p.id === 903);
   assert.equal(leaver.active, false, "flagged inactive");
   assert.equal(leaver.endDate, fm(0) + "-15", "exit date exposed");

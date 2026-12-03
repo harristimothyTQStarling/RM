@@ -158,11 +158,13 @@ async function getReference(db) {
   // Non-billable projects (and their timesheet actuals) are hidden from the app
   // — see getPlan. Their rows stay cached so the filter is reversible.
   const [people, projects, opportunities, actuals, holidays, sync, milestones, overrides] = await Promise.all([
-    // Departed people stay listed while the live plan still references them —
-    // flagged inactive so the UI can show "no longer with us" instead of
-    // silently dropping them (and their ghost forecast) from every view.
+    // Departed people stay listed while the live plan still references them,
+    // or while they have timesheet history in the plan window — flagged
+    // inactive so the UI can show "no longer with us" instead of silently
+    // dropping them (and their ghost forecast or actuals) from every view.
     db.all("SELECT id, name, role, dept, type, hire_date, end_date, active FROM ref_person " +
-      "WHERE active = 1 OR EXISTS (SELECT 1 FROM allocation al WHERE al.resource_key = 'emp:' || ref_person.id) ORDER BY name"),
+      "WHERE active = 1 OR EXISTS (SELECT 1 FROM allocation al WHERE al.resource_key = 'emp:' || ref_person.id) " +
+      "OR EXISTS (SELECT 1 FROM ref_actual ra WHERE ra.employee_id = ref_person.id) ORDER BY name"),
     db.all("SELECT id, name, client, billable, billing_type FROM ref_project WHERE active = 1 AND billable = 1 ORDER BY name"),
     db.all("SELECT id, name, client, stage, needs_project, expected_start, expected_months, expected_revenue, probability, tags FROM ref_opportunity WHERE active = 1 ORDER BY name"),
     db.all("SELECT employee_id, project_id, month, hours, bill_rate, revenue FROM ref_actual a WHERE NOT EXISTS (SELECT 1 FROM ref_project np WHERE np.billable = 0 AND np.id = a.project_id)"),

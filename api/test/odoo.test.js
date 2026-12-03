@@ -201,8 +201,10 @@ test("syncAll caches reference data and scopes actuals to the roster", async () 
     ],
     "account.analytic.line": [
       { employee_id: [110, "Ken"], project_id: [119, "Bain"], date: "2026-05-10", unit_amount: 10 }, // kept
-      { employee_id: [2, "Tim"], project_id: [119, "Bain"], date: "2026-05-11", unit_amount: 5 },    // person not in roster
-      { employee_id: [110, "Ken"], project_id: [999, "Tmpl"], date: "2026-05-12", unit_amount: 3 },  // project not listed
+      { employee_id: [2, "Tim"], project_id: [119, "Bain"], date: "2026-05-11", unit_amount: 5 },    // person never tracked (excluded dept)
+      { employee_id: [110, "Ken"], project_id: [999, "Tmpl"], date: "2026-05-12", unit_amount: 3 },  // project never tracked
+      { employee_id: [155, "Donald"], project_id: [119, "Bain"], date: "2026-04-02", unit_amount: 8 }, // departed person — history kept
+      { employee_id: [110, "Ken"], project_id: [777, "Fin"], date: "2026-03-05", unit_amount: 6 },     // finished project — history kept
     ],
     "resource.calendar.leaves": [
       { id: 71, name: "Independence Day", date_from: "2026-07-03 05:00:00", date_to: "2026-07-03 23:59:59" },
@@ -216,15 +218,23 @@ test("syncAll caches reference data and scopes actuals to the roster", async () 
   };
 
   const db = open({ driver: "sqlite", file: ":memory:" });
+  // Previously synced rows the fresh Odoo read no longer returns (departed /
+  // finished). The merge flips them to active=0; their actuals must survive.
+  db.run("INSERT INTO ref_person (id,name,role,dept,type,active) VALUES (155,'Donald Lort','TC','Contractor','contractor',1)");
+  db.run("INSERT INTO ref_project (id,name,client,billable,active) VALUES (777,'Finished Project','Old Client',1,1)");
   const counts = await syncAll(db, fakeOdoo, { actualsFrom: "2026-01-01", actualsTo: "2026-07-01" });
 
   assert.equal(counts.ref_person, 2, "Operations person excluded from the roster");
   assert.equal(counts.ref_project, 1, "template project excluded");
   assert.equal(counts.ref_opportunity, 1, "Won opportunity excluded");
-  assert.equal(counts.ref_actual, 1, "only the roster-person + listed-project actual is kept");
+  assert.equal(counts.ref_actual, 3, "tracked people/projects keep actuals, departed included; never-tracked ones are dropped");
 
-  const a = await db.all("SELECT employee_id, project_id, month, hours FROM ref_actual");
-  assert.deepEqual(a, [{ employee_id: 110, project_id: 119, month: "2026-05-01", hours: 10 }]);
+  const a = await db.all("SELECT employee_id, project_id, month, hours FROM ref_actual ORDER BY employee_id, project_id");
+  assert.deepEqual(a, [
+    { employee_id: 110, project_id: 119, month: "2026-05-01", hours: 10 },
+    { employee_id: 110, project_id: 777, month: "2026-03-01", hours: 6 },   // finished project, history kept
+    { employee_id: 155, project_id: 119, month: "2026-04-01", hours: 8 },   // departed person, history kept
+  ]);
   const sync = await db.all("SELECT source FROM sync_state ORDER BY source");
   assert.deepEqual(sync.map((s) => s.source), ["ref_actual", "ref_holiday", "ref_milestone", "ref_opportunity", "ref_person", "ref_project"]);
 

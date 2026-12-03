@@ -583,9 +583,12 @@ async function syncAll(db, odoo, { actualsFrom, actualsTo } = {}) {
     // Keep only actuals for people/projects we actually show. Odoo returns
     // timesheet lines for everyone (incl. "Internal" admin time and non-delivery
     // staff); storing those would bloat ref_actual and inflate any totals with
-    // rows nothing renders. Scope to the synced roster + project list.
-    const personIds = new Set(people.map((p) => p.id));
-    const projectIds = new Set(projects.map((p) => p.id));
+    // rows nothing renders. Scope to ref_person/ref_project AFTER the merge,
+    // not the fresh active-only roster: departed people and finished projects
+    // stay in those tables as active=0 rows, and their timesheet history must
+    // survive the replaceAll below.
+    const personIds = new Set((await db.all("SELECT id FROM ref_person")).map((r) => Number(r.id)));
+    const projectIds = new Set((await db.all("SELECT id FROM ref_project")).map((r) => Number(r.id)));
     const actuals = (await readActuals(odoo, actualsFrom, actualsTo))
       .filter((a) => personIds.has(a.employee_id) && projectIds.has(a.project_id));
     out.ref_actual = await replaceAll(db, "ref_actual", actuals, ["employee_id", "project_id", "month", "hours", "bill_rate", "revenue"]);
