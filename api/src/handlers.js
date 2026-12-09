@@ -71,14 +71,14 @@ async function handle(db, req) {
     // user (viewers included): the sync is read-only against Odoo and only
     // re-caches what Odoo already says, so it can't corrupt the plan — the
     // nightly run does the same thing unattended.
-    const { Odoo, syncAll } = require("./odoo");
+    const { Odoo, runSync } = require("./odoo");
     const odoo = new Odoo();
     if (!odoo.configured) return json(503, { error: "Odoo is not configured (ODOO_URL / ODOO_DB / ODOO_USER / ODOO_PASSWORD)" });
-    const year = new Date().getUTCFullYear();
     try {
-      const counts = await syncAll(db, odoo, { actualsFrom: `${year}-01-01`, actualsTo: `${year}-12-31` });
+      const counts = await runSync(db, odoo);
       return json(200, { ok: true, counts });
     } catch (e) {
+      if (e.busy) return json(409, { error: e.message });
       return json(502, { error: `Odoo sync failed: ${e.message}` });
     }
   }

@@ -34,11 +34,19 @@ const monthKey = (m) => {
   }
   return s.length === 7 ? `${s}-01` : s.slice(0, 10);
 };
-/* First day of the current month (UTC — Railway runs UTC and Odoo actuals are
-   aggregated by calendar month). Everything before this is closed. */
+/* First day of the current month, in the planning team's home timezone
+   (PLANNER_TZ, default US Eastern). Everything before this is closed. Railway
+   runs UTC, and a pure-UTC boundary locked the closing month at ~7pm Eastern on
+   its last evening — hours before the people editing it considered it over. */
 const currentMonthStart = () => {
-  const d = new Date();
-  return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, "0")}-01`;
+  const tz = process.env.PLANNER_TZ || "America/New_York";
+  try {
+    // en-CA formats as YYYY-MM-DD.
+    return new Date().toLocaleDateString("en-CA", { timeZone: tz }).slice(0, 7) + "-01";
+  } catch {
+    const d = new Date();
+    return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, "0")}-01`;
+  }
 };
 
 /* ---------------------------------------------------------------- read plan -- */
@@ -303,7 +311,7 @@ async function putAllocation(db, user, a) {
  * its hours — they worked part of it. Runs at the end of every Odoo sync.
  */
 async function clearDepartedForecast(db, user) {
-  const curMonth = new Date().toISOString().slice(0, 7);
+  const curMonth = currentMonthStart().slice(0, 7);
   const rows = await db.all(
     `SELECT a.id, a.scenario, a.resource_key, a.target_key, a.month, a.hours, p.active, p.end_date
      FROM allocation a
@@ -945,6 +953,29 @@ async function takeSnapshot(db, date) {
   return { day, rows: alloc.length };
 }
 
+/**
+ * Nightly retention. plan_snapshot grows by a full plan copy per day: keep
+ * every day for 90 days, then Mondays only (the Changes view diffs against the
+ * nearest snapshot ON OR BEFORE a date, so weekly granularity still answers
+ * "since early last year" honestly). audit_log keeps 400 days — enough for a
+ * full fiscal year of who-changed-what plus slack. Dates are computed in JS so
+ * one implementation serves both SQLite and Postgres.
+ */
+async function pruneHistory(db) {
+  const dayCut = new Date(Date.now() - 90 * 864e5).toISOString().slice(0, 10);
+  const days = await db.all("SELECT DISTINCT snap_date FROM plan_snapshot WHERE snap_date < ?", [dayCut]);
+  let snapshotDaysPruned = 0;
+  for (const r of days) {
+    const d = String(r.snap_date).slice(0, 10);
+    if (new Date(d + "T00:00:00Z").getUTCDay() === 1) continue;   // keep Mondays
+    await db.run("DELETE FROM plan_snapshot WHERE snap_date = ?", [r.snap_date]);
+    snapshotDaysPruned++;
+  }
+  const auditCut = new Date(Date.now() - 400 * 864e5).toISOString();
+  const res = await db.run("DELETE FROM audit_log WHERE at < ?", [auditCut]);
+  return { snapshotDaysPruned, auditPruned: Number(res && res.changes) || 0 };
+}
+
 /** Changes between two dates: diff of the snapshots nearest ON OR BEFORE each
  *  date (today's snapshot is taken lazily so "to = today" always works), plus
  *  the allocation audit entries in the window as the who/when feed. */
@@ -1062,4 +1093,4 @@ async function getChanges(db, from, to) {
       oldValue: e.old_value == null ? null : String(e.old_value), newValue: e.new_value == null ? null : String(e.new_value) })) };
 }
 
-module.exports = { getPlan, getReference, putAllocation, putAllocations, reassignAllocations, clearDepartedForecast, clearLostOpportunity, mapOpportunityToProject, putCapacity, putRate, putTbh, deleteTbh, shiftTbhForecast, moveTbaTarget, transferHours, normalizeTbaPools, roleSlug, tbaName, normShore, putImportMap, putProposedHire, putBillingType, putTarget, takeSnapshot, getChanges, Conflict, PastMonth, monthKey, currentMonthStart };
+module.exports = { getPlan, getReference, putAllocation, putAllocations, reassignAllocations, clearDepartedForecast, clearLostOpportunity, mapOpportunityToProject, putCapacity, putRate, putTbh, deleteTbh, shiftTbhForecast, moveTbaTarget, transferHours, normalizeTbaPools, roleSlug, tbaName, normShore, putImportMap, putProposedHire, putBillingType, putTarget, takeSnapshot, getChanges, pruneHistory, Conflict, PastMonth, monthKey, currentMonthStart };

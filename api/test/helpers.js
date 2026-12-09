@@ -24,12 +24,12 @@ const fresh = () => open({ driver: "sqlite", file: ":memory:" });
 const call = (db, method, path, body, headers = {}, query = {}) =>
   handle(db, { method, path, body, headers, query });
 
-/** "YYYY-MM" for the current UTC month + n. Allocation writes to months before the
- *  current month are rejected (past months are actuals), so tests must build their
- *  months relative to the clock rather than hardcoding them. */
+/** "YYYY-MM" for the server's current month + n — derived from the SAME
+ *  currentMonthStart() the write guards use (planner timezone, not UTC), so
+ *  tests never flake in the hours where the two disagree at a month boundary. */
 function fm(n = 0) {
-  const d = new Date();
-  const abs = d.getUTCFullYear() * 12 + d.getUTCMonth() + n;
+  const base = require("../src/store").currentMonthStart();   // "YYYY-MM-01"
+  const abs = Number(base.slice(0, 4)) * 12 + (Number(base.slice(5, 7)) - 1) + n;
   return `${Math.floor(abs / 12)}-${String((abs % 12) + 1).padStart(2, "0")}`;
 }
 

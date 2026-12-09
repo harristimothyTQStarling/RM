@@ -1,0 +1,25 @@
+# Every push to main auto-deploys to Railway, so the test suite must gate it:
+# a red run here means production got (or is about to get) a broken build.
+name: tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: api
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          # node:sqlite (used by the test suite's in-memory DB) needs >= 22.5.
+          node-version: 22
+          cache: npm
+          cache-dependency-path: api/package-lock.json
+      - run: npm ci
+      - run: npm test

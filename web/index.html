@@ -545,6 +545,7 @@
   </header>
 
   <div id="bannerRoot"></div>
+  <div id="syncWarn" hidden style="margin:10px 18px 0;padding:9px 14px;border:1px solid #e0b252;background:rgba(224,178,82,.12);border-radius:8px;font-size:12.5px"></div>
   <div class="kpis" id="kpis"></div>
   <button class="kpifold" id="kpiToggle" aria-controls="kpis" aria-expanded="true" title="Collapse or expand the KPI cards">▴ Hide KPIs</button>
 
@@ -618,8 +619,11 @@
 const DATA_DATE = "2026-07-16";   // refreshed from Odoo
 const YEAR = 2026;              // first year of the two-year planning horizon (Jan '26 – Dec '27)
 /* The forecast/actuals boundary follows the real clock — it used to be a
-   hardcoded month, which left July editable into August. */
-const NOW = new Date();
+   hardcoded month, which left July editable into August. Month boundaries roll
+   in the planning team's home timezone (matching the server's PLANNER_TZ
+   default), not each browser's own — otherwise a US-west browser offers the
+   closing month for a few hours after the server has locked it. */
+const NOW = (()=>{ try{ return new Date(new Date().toLocaleString("en-US",{timeZone:"America/New_York"})); }catch(e){ return new Date(); } })();
 const CURRENT_KEY = `${NOW.getFullYear()}-${String(NOW.getMonth()+1).padStart(2,"0")}`;
 
 
@@ -3304,7 +3308,13 @@ function queuePush(pid,projid,mkey,v){
   const k=verKey(pid,projid,mkey);
   clearTimeout(pushTimers[k]);
   status("Saving…");
-  pushTimers[k]=setTimeout(()=>{ delete pushTimers[k]; pushAllocation(pid,projid,mkey,v); }, 500);
+  pushTimers[k]=setTimeout(()=>{ delete pushTimers[k];
+    // Fat-finger check, after typing has settled: a cell holding more than
+    // twice a full solo month (1600 instead of 160) is almost always a typo.
+    // It still saves — a warning, not a gate.
+    const cap=monthBaseCap(mkey);
+    if(cap && v>cap*2) toast(`Heads up: ${fmt0(v)}h in one month is more than twice full-time (~${fmt0(cap)}h) — saved anyway, check for a typo.`);
+    pushAllocation(pid,projid,mkey,v); }, 500);
 }
 document.getElementById("viewRoot").addEventListener("change",e=>{
   const el=e.target;
@@ -4425,6 +4435,22 @@ async function bootstrap(){
   if(who) who.innerHTML = `${esc(ME.name||ME.upn)} · ${ME.canEdit?"editor":"view only"} · <a href="/auth/logout">sign out</a>`;
 
   const stale = SYNC.length===0;
+  // Staleness warning: the nightly sync failing quietly must not mean planning
+  // on week-old numbers without knowing. Last GOOD refresh = newest ok row;
+  // warn past 30h (one missed night + slack). A failed run note is shown too.
+  const warn=document.getElementById("syncWarn");
+  if(warn){
+    const oks=SYNC.filter(s=>s.ok).map(s=>Date.parse(s.at)).filter(n=>!isNaN(n));
+    const lastOk=oks.length?Math.max(...oks):null;
+    const fail=SYNC.find(s=>s.source==="sync_run"&&!s.ok);
+    const ageH=lastOk!=null?(Date.now()-lastOk)/36e5:null;
+    if(SYNC.length && ((ageH!=null&&ageH>30) || (fail&&(lastOk==null||Date.parse(fail.at)>lastOk)))){
+      warn.hidden=false;
+      warn.innerHTML=`⚠ <b>Odoo data may be stale.</b> Last successful refresh: ${lastOk!=null?new Date(lastOk).toLocaleString()+` (${Math.round(ageH)}h ago)`:"never"}.`+
+        (fail?` The last sync attempt failed: <span class="muted">${esc(String(fail.message||"no detail"))}</span>.`:"")+
+        ` Use <b>Sync Odoo</b> above to retry.`;
+    } else warn.hidden=true;
+  }
   const foot=document.getElementById("foot");
   if(foot) foot.innerHTML =
     `${PEOPLE.length} people · ${PROJECTS.length} PRJ projects + ${CRM_PROJECTS.length} CRM opportunities · plan window ${YEARS[0]}–${YEARS[YEARS.length-1]}. `+

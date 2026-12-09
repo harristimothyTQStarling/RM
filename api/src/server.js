@@ -144,13 +144,12 @@ const escapeHtml = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", 
  *  here must NOT stop the server booting — the app still works, just without
  *  reference data until a sync succeeds. */
 async function initialSyncIfEmpty() {
-  const { Odoo, syncAll } = require("./odoo");
+  const { Odoo, runSync } = require("./odoo");
   const odoo = new Odoo();
   if (!odoo.configured) return "Odoo not configured (set ODOO_* to enable sync)";
   const row = await db.get("SELECT COUNT(*) AS n FROM ref_person");
   if (row && Number(row.n) > 0) return "reference cache present, skipping initial sync";
-  const y = new Date().getUTCFullYear();
-  const counts = await syncAll(db, odoo, { actualsFrom: `${y}-01-01`, actualsTo: `${y}-12-31` });
+  const counts = await runSync(db, odoo);
   return `initial sync ${JSON.stringify(counts)}`;
 }
 
@@ -166,11 +165,10 @@ function scheduleNightlySync() {
   const arm = () => {
     setTimeout(async () => {
       try {
-        const { Odoo, syncAll } = require("./odoo");
+        const { Odoo, runSync } = require("./odoo");
         const odoo = new Odoo();
         if (odoo.configured) {
-          const y = new Date().getUTCFullYear();
-          const counts = await syncAll(db, odoo, { actualsFrom: `${y}-01-01`, actualsTo: `${y}-12-31` });
+          const counts = await runSync(db, odoo);
           console.log(`[nightly-sync] ok ${JSON.stringify(counts)}`);
         } else {
           console.log("[nightly-sync] skipped: Odoo not configured");
@@ -184,6 +182,13 @@ function scheduleNightlySync() {
         console.log(`[nightly-snapshot] ${snap.day}: ${snap.rows} rows`);
       } catch (e) {
         console.error(`[nightly-snapshot] FAILED: ${e.message}`);
+      }
+      try {
+        // Retention: thin out old snapshots and very old audit entries.
+        const pr = await require("./store").pruneHistory(db);
+        if (pr.snapshotDaysPruned || pr.auditPruned) console.log(`[nightly-prune] ${JSON.stringify(pr)}`);
+      } catch (e) {
+        console.error(`[nightly-prune] FAILED: ${e.message}`);
       }
       arm();                                   // schedule the next night
     }, msUntilUtcHour(hour)).unref();          // never keeps a dying process alive

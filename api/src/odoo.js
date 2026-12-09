@@ -275,6 +275,18 @@ async function readOppsByIds(odoo, ids) {
   if (!ids.length) return [];
   const rows = await odoo.searchRead("crm.lead", [["id", "in", ids]],
     ["name", "partner_id", "stage_id", "active", "probability"], { context: { active_test: false } });
+  // Won-ness comes from the stage model's is_won flag, not the stage NAME —
+  // renaming "Won" in Odoo must not change planner behavior. If the stage read
+  // fails, fall back to the name heuristic (won === null means "unknown").
+  let wonStages = null;
+  try {
+    const sids = [...new Set(rows.map((r) => m2oId(r.stage_id)).filter(Boolean))];
+    if (sids.length) {
+      wonStages = new Set();
+      (await odoo.searchRead("crm.stage", [["id", "in", sids]], ["is_won"]))
+        .forEach((s) => { if (s.is_won) wonStages.add(s.id); });
+    }
+  } catch { wonStages = null; }
   return rows.map((r) => ({
     id: r.id,
     name: String(r.name || "").replace(/\s+/g, " ").trim(),
@@ -284,6 +296,7 @@ async function readOppsByIds(odoo, ids) {
     // zeroes probability while the STAGE stays wherever the deal died.
     active: r.active !== false,
     probability: Number(r.probability) || 0,
+    won: wonStages && wonStages.size ? wonStages.has(m2oId(r.stage_id)) : null,
   }));
 }
 
@@ -515,9 +528,10 @@ async function replaceAll(db, table, rows, columns) {
  * is no longer in the freshly-synced OPEN opportunity set. Best-effort and
  * idempotent — a failure on one opp doesn't block the others or the sync.
  */
+const oppLooksWon = (o) => o.won === true || (o.won == null && /won/i.test(String(o.stage || "")));
 const oppIsLost = (o) => !!o && (
   /^lost$/i.test(String(o.stage || "")) ||
-  (o.active === false && !(Number(o.probability) > 0) && !/won/i.test(String(o.stage || "")))
+  (o.active === false && !(Number(o.probability) > 0) && !oppLooksWon(o))
 );
 
 async function reconcileClosedCrm(db, odoo, openOppIds) {
@@ -560,6 +574,37 @@ async function reconcileClosedCrm(db, odoo, openOppIds) {
   return result;
 }
 
+/**
+ * The actuals fetch window: previous + current year (floored at 2026, the
+ * planner's first year), END-EXCLUSIVE at next Jan 1. The old current-year-only
+ * window had two bugs: the first sync of a new year replaced ref_actual with
+ * only the new year's rows (wiping last year's history from every view), and
+ * `date < Dec 31` dropped New Year's Eve timesheets all year.
+ */
+function actualsWindow(now = new Date()) {
+  const y = now.getUTCFullYear();
+  return { actualsFrom: `${Math.max(2026, y - 1)}-01-01`, actualsTo: `${y + 1}-01-01` };
+}
+
+/**
+ * Circuit breaker: a SUCCESSFUL but wrong Odoo answer (the API user losing HR
+ * or project access can return a near-empty list instead of an error) must not
+ * cascade — the merge would mass-deactivate, and the departed-forecast cleanup
+ * would then clear everyone's open-month hours. If a fresh list shrinks more
+ * than 30% against the cache, abort the sync before anything is written.
+ * Small caches (<10 rows: demos, fresh installs) are exempt.
+ */
+async function guardShrink(db, table, freshCount, label) {
+  const row = await db.get(`SELECT COUNT(*) AS n FROM ${table} WHERE active = 1`);
+  const cached = Number(row && row.n) || 0;
+  if (cached >= 10 && freshCount < cached * 0.7) {
+    throw new OdooError(
+      `sync aborted: Odoo returned ${freshCount} ${label} but ${cached} are cached ` +
+      `(-${Math.round((1 - freshCount / cached) * 100)}%). Refusing to mass-deactivate — ` +
+      `check the Odoo API user's access, then retry. Nothing was changed.`);
+  }
+}
+
 /** Full reference refresh. Safe to run on a schedule; each set is independent. */
 async function syncAll(db, odoo, { actualsFrom, actualsTo } = {}) {
   const out = {};
@@ -567,6 +612,11 @@ async function syncAll(db, odoo, { actualsFrom, actualsTo } = {}) {
   const people = await readPeople(odoo);
   const projects = await readProjects(odoo);
   const opps = await readOpportunities(odoo);
+  // All three reads above must succeed before anything is written, and none may
+  // have shrunk implausibly (people and projects drive destructive follow-ups;
+  // the open pipeline shrinks legitimately when deals close, so opps are exempt).
+  await guardShrink(db, "ref_person", people.length, "people");
+  await guardShrink(db, "ref_project", projects.length, "projects");
   out.ref_person = await syncMerge(db, "ref_person", people, ["id", "name", "role", "dept", "type", "active", "hire_date", "end_date"]);
   // Milestone billing detection BEFORE the project refresh, so billing_type
   // lands with the projects. If the read fails, keep each project's previously
@@ -621,8 +671,42 @@ async function syncAll(db, odoo, { actualsFrom, actualsTo } = {}) {
   return out;
 }
 
+/**
+ * The one way to run a sync: in-process mutex (manual clicks, the nightly run
+ * and the assistant tool all funnel through here, so two refreshes can't
+ * interleave their delete-and-replace steps), the standard actuals window, and
+ * a "sync_run" row in sync_state recording how the last run ended — the UI's
+ * staleness warning reads it. A busy rejection carries e.busy = true.
+ */
+let SYNC_RUNNING = false;
+async function runSync(db, odoo) {
+  if (SYNC_RUNNING) {
+    const e = new OdooError("an Odoo sync is already running — try again in a minute");
+    e.busy = true;
+    throw e;
+  }
+  SYNC_RUNNING = true;
+  const mark = async (ok, message) => {
+    try {
+      await db.run("DELETE FROM sync_state WHERE source = ?", ["sync_run"]);
+      await db.run("INSERT INTO sync_state (source, synced_at, row_count, ok, message) VALUES (?,?,?,?,?)",
+        ["sync_run", new Date().toISOString(), 0, ok ? 1 : 0, message]);
+    } catch { /* recording must never mask the sync result */ }
+  };
+  try {
+    const counts = await syncAll(db, odoo, actualsWindow());
+    await mark(true, null);
+    return counts;
+  } catch (e) {
+    await mark(false, String(e.message || e).slice(0, 300));
+    throw e;
+  } finally {
+    SYNC_RUNNING = false;
+  }
+}
+
 module.exports = {
-  Odoo, OdooError, syncAll, reconcileClosedCrm,
+  Odoo, OdooError, syncAll, runSync, actualsWindow, reconcileClosedCrm,
   readPeople, readProjects, readOpportunities, readOppsByIds, readActuals,
   readEmploymentDates, readHolidays, readMilestones, backfillNames,
   shapePeople, m2oName, m2oId,
