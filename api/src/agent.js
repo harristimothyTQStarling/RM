@@ -209,7 +209,7 @@ const WRITE_TOOLS = [
   },
   {
     name: "run_odoo_sync",
-    description: "Refresh the Odoo reference cache now (people, projects, CRM windows, actuals + realized rates) and reconcile closed opportunities. Read-only against Odoo; takes ~10-30 seconds.",
+    description: "Refresh the Odoo reference cache now (people, projects, CRM windows, actuals + realized rates) and flag newly-closed opportunities for manual mapping (the sync never moves forecast itself). Read-only against Odoo; takes ~10-30 seconds.",
     input_schema: { type: "object", properties: {} },
   },
 ];

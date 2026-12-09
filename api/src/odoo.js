@@ -21,8 +21,7 @@
  * silently returning blank roles.
  */
 
-const { bestProjectMatch } = require("./match");
-const { reassignAllocations, clearDepartedForecast } = require("./store");
+const { clearDepartedForecast } = require("./store");
 
 const DEFAULT_TIMEOUT = 20000;
 
@@ -269,7 +268,7 @@ async function readOpportunities(odoo) {
  * Fetch specific opportunities by id INCLUDING archived (Won/Lost) ones.
  * readOpportunities() drops closed opps, so once an opp closes we can no longer
  * see its name/client through the normal path — but a closed opp still carries
- * forecast we need to reconcile, and matching needs its name. active_test:false
+ * forecast awaiting manual mapping, and the UI flag needs its name. active_test:false
  * lifts Odoo's default "active = true" filter.
  */
 async function readOppsByIds(odoo, ids) {
@@ -493,24 +492,24 @@ async function replaceAll(db, table, rows, columns) {
 
 /* --------------------------------------------------- closed-CRM reconcile -- */
 /**
- * After the reference cache is refreshed, reconcile forecast that is still parked
- * on a CRM opportunity which has since CLOSED in Odoo:
- *
- *   - matched to a delivery project  -> move the forecast crm:<id> -> prj:<pid>,
- *     keeping every hour, and let the opp drop out of the reference (migrated).
- *   - no confident match             -> keep the forecast on the CRM opp but write
- *     it back with needs_project=1 so the UI flags it; the next sync retries the
- *     match and migrates it the moment a project appears.
+ * After the reference cache is refreshed, find forecast that is still parked on a
+ * CRM opportunity which has since CLOSED in Odoo and FLAG it (needs_project=1) so
+ * an editor maps it to the delivery project by hand. The sync NEVER moves the
+ * forecast itself: "closed" covers lost and archived deals as well as won ones,
+ * and a name-based auto-match can land a won deal on the wrong same-client
+ * project when its real delivery project doesn't exist in Odoo yet — moving
+ * hours is a human decision (mapOpportunityToProject, via the needs-project
+ * banner in the UI).
  *
  * "Closed" is inferred structurally: a crm target that still has allocations but
  * is no longer in the freshly-synced OPEN opportunity set. Best-effort and
  * idempotent — a failure on one opp doesn't block the others or the sync.
  */
-async function reconcileClosedCrm(db, odoo, projects, openOppIds) {
+async function reconcileClosedCrm(db, odoo, openOppIds) {
   const rows = await db.all("SELECT DISTINCT target_key FROM allocation WHERE target_key LIKE 'crm:%'");
   const crmIds = rows.map((r) => parseInt(String(r.target_key).slice(4), 10)).filter(Number.isInteger);
   const closedIds = crmIds.filter((id) => !openOppIds.has(id));
-  const result = { migrated: 0, flagged: 0, closed: closedIds.length };
+  const result = { flagged: 0, closed: closedIds.length };
   if (!closedIds.length) return result;
 
   let details = [];
@@ -520,25 +519,18 @@ async function reconcileClosedCrm(db, odoo, projects, openOppIds) {
   for (const id of closedIds) {
     const opp = byId.get(id) || { id, name: `Closed opportunity #${id}`, client: "", stage: "Closed" };
     try {
-      // Never migrate revenue forecast onto a non-billable/internal project.
-      const hit = bestProjectMatch({ name: opp.name, client: opp.client }, projects.filter((p) => p.billable !== false));
-      if (hit) {
-        await reassignAllocations(db, SYSTEM_USER, `crm:${id}`, `prj:${hit.project.id}`);
-        result.migrated++;
-      } else {
-        // Keep the forecast where it is; retain the opp (active=1) so the UI can
-        // render it, tagged needs_project. Upsert because replaceAll may have
-        // deleted it moments ago (open-opp refresh) or a prior flag may exist.
-        await db.run(
-          `INSERT INTO ref_opportunity (id, name, client, stage, active, needs_project)
-           VALUES (?,?,?,?,1,1)
-           ON CONFLICT (id) DO UPDATE SET
-             name=excluded.name, client=excluded.client, stage=excluded.stage,
-             active=1, needs_project=1`,
-          [id, opp.name, opp.client || "", opp.stage || "Closed"]
-        );
-        result.flagged++;
-      }
+      // Keep the forecast where it is; retain the opp (active=1) so the UI can
+      // render it, tagged needs_project. Upsert because replaceAll may have
+      // deleted it moments ago (open-opp refresh) or a prior flag may exist.
+      await db.run(
+        `INSERT INTO ref_opportunity (id, name, client, stage, active, needs_project)
+         VALUES (?,?,?,?,1,1)
+         ON CONFLICT (id) DO UPDATE SET
+           name=excluded.name, client=excluded.client, stage=excluded.stage,
+           active=1, needs_project=1`,
+        [id, opp.name, opp.client || "", opp.stage || "Closed"]
+      );
+      result.flagged++;
     } catch (e) {
       result.error = (result.error || 0) + 1;   // leave for the next sync to retry
     }
@@ -593,9 +585,10 @@ async function syncAll(db, odoo, { actualsFrom, actualsTo } = {}) {
       .filter((a) => personIds.has(a.employee_id) && projectIds.has(a.project_id));
     out.ref_actual = await replaceAll(db, "ref_actual", actuals, ["employee_id", "project_id", "month", "hours", "bill_rate", "revenue"]);
   }
-  // Migrate/flag forecast stranded on opportunities that have since closed. Runs
-  // after the open-opp refresh so the "still open?" test uses fresh data.
-  out.reconcile = await reconcileClosedCrm(db, odoo, projects, new Set(opps.map((o) => o.id)));
+  // Flag forecast stranded on opportunities that have since closed, for MANUAL
+  // mapping — the sync never moves forecast between targets itself. Runs after
+  // the open-opp refresh so the "still open?" test uses fresh data.
+  out.reconcile = await reconcileClosedCrm(db, odoo, new Set(opps.map((o) => o.id)));
   // Heal ids whose names were lost to the old delete-and-replace sync.
   try { out.backfill = await backfillNames(db, odoo); }
   catch (e) { out.backfill = `skipped (${e.message})`; }

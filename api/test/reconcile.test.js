@@ -1,9 +1,10 @@
 "use strict";
 /**
  * Closed-CRM reconciliation: forecast parked on an opportunity that has closed in
- * Odoo is either migrated to its delivery project (keeping every hour) or, when no
- * confident project match exists, kept in place and flagged needs_project so the
- * next sync retries.
+ * Odoo is NEVER moved by the sync — it is flagged needs_project and waits for an
+ * editor to map it to the delivery project by hand (mapOpportunityToProject).
+ * Automatic migration was removed deliberately: "closed" covers lost and archived
+ * deals too, and a name-based match can pick the wrong same-client project.
  */
 const test = require("node:test");
 const assert = require("node:assert");
@@ -38,32 +39,33 @@ function fakeOdoo(closed) {
   };
 }
 
-test("closed opp with a confident project match migrates the forecast crm -> prj", async () => {
+test("a closed opp is only FLAGGED — forecast never moves on sync, even with an obvious match", async () => {
   const db = open({ driver: "sqlite", file: ":memory:" });
   seedAlloc(db, "emp:110", "crm:222", "2026-08", 100);
   seedAlloc(db, "emp:110", "crm:222", "2026-09", 120);
+  // The delivery project exists in the cache with the SAME name and client — the
+  // old auto-matcher would have migrated. The sync must still only flag.
+  db.run("INSERT INTO ref_project (id,name,client,billable,active) VALUES (119,'Advocate Health Implementation','Advocate Health',1,1)");
 
-  const projects = [{ id: 119, name: "Advocate Health Implementation", client: "Advocate Health" }];
-  const odoo = fakeOdoo({ 222: { name: "Advocate Health", client: "Advocate Health" } });
+  const odoo = fakeOdoo({ 222: { name: "Advocate Health Implementation", client: "Advocate Health" } });
+  const r = await reconcileClosedCrm(db, odoo, new Set());   // 222 not open => closed
 
-  const r = await reconcileClosedCrm(db, odoo, projects, new Set());   // 222 not open => closed
-  assert.deepEqual({ migrated: r.migrated, flagged: r.flagged }, { migrated: 1, flagged: 0 });
-
-  assert.equal(allocOf(db, "crm:222").length, 0, "nothing left on the CRM key");
-  assert.deepEqual(allocOf(db, "prj:119").map((x) => [x.m, x.hours]), [["2026-08", 100], ["2026-09", 120]],
-    "hours preserved on the project");
-  const flagged = db.get("SELECT * FROM ref_opportunity WHERE id=222");
-  assert.equal(flagged, undefined, "a migrated opp is not flagged");
+  assert.deepEqual(r, { flagged: 1, closed: 1 });
+  assert.equal(allocOf(db, "prj:119").length, 0, "nothing moved onto the project");
+  assert.deepEqual(allocOf(db, "crm:222").map((x) => [x.m, x.hours]), [["2026-08", 100], ["2026-09", 120]],
+    "forecast stays parked on the opp");
+  const row = db.get("SELECT stage, active, needs_project FROM ref_opportunity WHERE id=222");
+  assert.deepEqual(row, { stage: "Won", active: 1, needs_project: 1 }, "flagged for manual mapping");
 });
 
-test("closed opp with no match keeps the forecast and is flagged needs_project", async () => {
+test("lost deals are flagged the same way — never merged onto a real project", async () => {
   const db = open({ driver: "sqlite", file: ":memory:" });
   seedAlloc(db, "emp:110", "crm:223", "2026-08", 80);
 
   const odoo = fakeOdoo({ 223: { name: "Mystery Deal", client: "Nobody Inc", stage: "Lost" } });
-  const r = await reconcileClosedCrm(db, odoo, [{ id: 119, name: "Advocate Health", client: "Advocate Health" }], new Set());
+  const r = await reconcileClosedCrm(db, odoo, new Set());
 
-  assert.deepEqual({ migrated: r.migrated, flagged: r.flagged }, { migrated: 0, flagged: 1 });
+  assert.deepEqual(r, { flagged: 1, closed: 1 });
   assert.equal(allocOf(db, "crm:223").length, 1, "forecast stays put");
   const row = db.get("SELECT name, stage, active, needs_project FROM ref_opportunity WHERE id=223");
   assert.deepEqual(row, { name: "Mystery Deal", stage: "Lost", active: 1, needs_project: 1 });
@@ -73,31 +75,34 @@ test("closed opp with no match keeps the forecast and is flagged needs_project",
   assert.equal(opp.needsProject, true, "the flag reaches the UI via getReference");
 });
 
-test("a previously-flagged opp migrates on the next sync once a project appears", async () => {
+test("a flagged opp stays flagged across syncs until an editor maps it", async () => {
   const db = open({ driver: "sqlite", file: ":memory:" });
   seedAlloc(db, "emp:110", "crm:223", "2026-08", 80);
   const odoo = fakeOdoo({ 223: { name: "Northwind Rollout", client: "Northwind" } });
 
-  // sync 1: no matching project -> flagged
-  await reconcileClosedCrm(db, odoo, [], new Set());
+  await reconcileClosedCrm(db, odoo, new Set());             // sync 1: flagged
   assert.equal(db.get("SELECT needs_project FROM ref_opportunity WHERE id=223").needs_project, 1);
 
-  // sync 2: replaceAll would have cleared the opp cache first; then the project exists
-  db.run("DELETE FROM ref_opportunity");
-  const r = await reconcileClosedCrm(db, odoo, [{ id: 501, name: "Northwind Rollout", client: "Northwind" }], new Set());
-  assert.equal(r.migrated, 1);
+  await reconcileClosedCrm(db, odoo, new Set());             // sync 2: still flagged, still parked
+  assert.equal(db.get("SELECT needs_project FROM ref_opportunity WHERE id=223").needs_project, 1);
+  assert.equal(allocOf(db, "crm:223").length, 1);
+
+  // ...then the human maps it: forecast moves, opp retires.
+  db.run("INSERT INTO ref_project (id,name,client,billable,active) VALUES (501,'Northwind Rollout','Northwind',1,1)");
+  await mapOpportunityToProject(db, U, 223, 501);
   assert.equal(allocOf(db, "crm:223").length, 0);
   assert.deepEqual(allocOf(db, "prj:501").map((x) => x.hours), [80]);
+  assert.equal(db.get("SELECT active, needs_project FROM ref_opportunity WHERE id=223").needs_project, 0);
 });
 
-test("migration into an existing project cell SUMS rather than dropping hours", async () => {
+test("manual map into an existing project cell SUMS rather than dropping hours", async () => {
   const db = open({ driver: "sqlite", file: ":memory:" });
   seedAlloc(db, "emp:110", "crm:222", "2026-08", 40);   // forecast on the opp
   seedAlloc(db, "emp:110", "prj:119", "2026-08", 10);   // someone also forecast the real project
+  db.run("INSERT INTO ref_opportunity (id,name,client,stage,active,needs_project) VALUES (222,'Advocate Health','Advocate Health','Won',1,1)");
 
-  const odoo = fakeOdoo({ 222: { name: "Advocate Health", client: "Advocate Health" } });
-  await reconcileClosedCrm(db, odoo, [{ id: 119, name: "Advocate Health Implementation", client: "Advocate Health" }], new Set());
-
+  const out = await mapOpportunityToProject(db, U, 222, 119);
+  assert.equal(out.merged, 1);
   assert.equal(allocOf(db, "crm:222").length, 0);
   assert.deepEqual(allocOf(db, "prj:119").map((x) => x.hours), [50], "40 + 10 merged");
 });
@@ -107,8 +112,8 @@ test("an opp that is still OPEN is left untouched", async () => {
   seedAlloc(db, "emp:110", "crm:222", "2026-08", 100);
   const odoo = fakeOdoo({});   // never consulted
 
-  const r = await reconcileClosedCrm(db, odoo, [], new Set([222]));   // 222 in the open set
-  assert.deepEqual({ migrated: r.migrated, flagged: r.flagged, closed: r.closed }, { migrated: 0, flagged: 0, closed: 0 });
+  const r = await reconcileClosedCrm(db, odoo, new Set([222]));   // 222 in the open set
+  assert.deepEqual(r, { flagged: 0, closed: 0 });
   assert.equal(allocOf(db, "crm:222").length, 1);
 });
 
@@ -149,18 +154,6 @@ function seedRate(db, resourceKey, targetKey, rate) {
 }
 const rateOf = (db, resourceKey, targetKey) =>
   db.get("SELECT rate FROM bill_rate WHERE scenario='baseline' AND resource_key=? AND target_key=?", [resourceKey, targetKey]);
-
-test("auto-reconcile carries the bill rate from the opp to the project", async () => {
-  const db = open({ driver: "sqlite", file: ":memory:" });
-  seedAlloc(db, "emp:110", "crm:222", "2026-08", 100);
-  seedRate(db, "emp:110", "crm:222", 185);
-
-  const odoo = fakeOdoo({ 222: { name: "Advocate Health", client: "Advocate Health" } });
-  await reconcileClosedCrm(db, odoo, [{ id: 119, name: "Advocate Health Implementation", client: "Advocate Health" }], new Set());
-
-  assert.equal(rateOf(db, "emp:110", "crm:222"), undefined, "nothing stranded on the retired key");
-  assert.equal(Number(rateOf(db, "emp:110", "prj:119").rate), 185, "the pair's rate now prices the project forecast");
-});
 
 test("manual map carries the bill rate and the proposed-hire note", async () => {
   const db = open({ driver: "sqlite", file: ":memory:" });

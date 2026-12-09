@@ -640,7 +640,7 @@ function projRank(p){ return p.src==="CRM" ? 1 : 0; }                       // P
 function projLabel(p){ return (p.src==="CRM" ? "CRM - " : "PRJ - ") + p.name; }
 /* Badge for a closed CRM opp whose forecast could not be matched to a project yet.
    The forecast stays put and re-matches on the next Odoo sync. */
-function npBadge(p){ return p && p.needsProject ? ` <span class="badge np" title="This opportunity has closed in Odoo, but the sync found no matching delivery project. Its forecast stays here and will move to the project automatically on the next sync once a match is found.">needs project</span>` : ""; }
+function npBadge(p){ return p && p.needsProject ? ` <span class="badge np" title="This opportunity has closed in Odoo. Its forecast stays here until an editor maps it to the right delivery project (or clears it, if the deal was lost) — nothing moves automatically.">needs project</span>` : ""; }
 function msBadge(p){ return p && p.billingType==="milestone" ? ` <span class="badge ms" title="Fixed-fee milestone billing — revenue comes from the milestone schedule, not hours × rate. Hours are still allocated for staffing and utilization.">Milestone</span>` : ""; }
 
 /* ---- CRM window cross-check: does the planner forecast agree with the CRM's
