@@ -1163,6 +1163,13 @@ function availTotals(ppl){
   const perMonth=MONTHS.map(m=>{ let h=0; ppl.forEach(p=>{ h+=capOf(p,m.key); }); return h; });
   return {perMonth, grand:perMonth.reduce((a,b)=>a+b,0)};
 }
+/* Footer headcount: departed people stay in the grid for the months they were
+   active, but they are not "people" in the headline count — name them apart so
+   the totals row agrees with the KPI cards. */
+function pplCountLabel(ppl){
+  const gone=ppl.filter(p=>personGone(p)).length, act=ppl.length-gone;
+  return `${act} ${act===1?"person":"people"}`+(gone?` · ${gone} no longer with us`:"");
+}
 function availRowHtml(label, av){
   const cells=MONTHS.map((m,i)=>`<div class="mcell tot" data-avtot="${m.key}"><span class="h">${av.perMonth[i]?fmt0(av.perMonth[i]):"·"}</span></div>`);
   const yr=YEARS.map((y,yi)=>`<div class="mcell tot" data-avtot-y="${yi}"><span class="h">${fmt0(sumIdx(av.perMonth,YIDX[yi]))}</span></div>`);
@@ -1232,9 +1239,9 @@ function renderAllocate(){
     monthHeadRow()+`</div>`;
   if(!ppl.length) html+=`<div class="empty-body" style="padding:24px">No people match the current filters.</div>`;
   ppl.forEach(p=>{ html+=personRow(p); });
-  if(ppl.length){ const t=allocTotals(ppl); html+=totalsRowHtml(`Total · ${ppl.length} people`, t.perMonth, t.grand);
+  if(ppl.length){ const t=allocTotals(ppl); html+=totalsRowHtml(`Total · ${pplCountLabel(ppl)}`, t.perMonth, t.grand);
     const av=availTotals(ppl);
-    html+=availRowHtml(`Available hours · ${ppl.length} people`, av);
+    html+=availRowHtml(`Available hours · ${pplCountLabel(ppl)}`, av);
     html+=utilRowHtml(t.perMonth.map(x=>x.h), av); }
   html+=`</div></div>`;
   html+=legend();
@@ -1582,7 +1589,7 @@ function renderByProj(){
   projs.forEach(pr=>{ html+=projectRow(pr); });
   if(projs.length){ const t=projTotals(projs); html+=totalsRowHtml(`Total · ${projs.length} projects`, t.perMonth, t.grand);
     const cap=allPeople().filter(passDeptType), av=availTotals(cap);
-    html+=availRowHtml(`Available hours · ${cap.length} people${deptTypeActive()?" (filtered)":""}`, av);
+    html+=availRowHtml(`Available hours · ${pplCountLabel(cap)}${deptTypeActive()?" (filtered)":""}`, av);
     html+=utilRowHtml(t.perMonth.map(x=>x.h), av); }
   html+=`</div></div></div>`;
   document.getElementById("viewRoot").innerHTML=html;
@@ -1756,7 +1763,7 @@ function renderByCust(){
       colTot.map(t=>`<td class="mcelln">${fV0(t)}</td>`),
       YIDX.map(ix=>`<td class="mcelln col-tot">${fV0(sumIdx(colTot,ix))}</td>`))+
     `<td class="mcelln col-tot">${isD()?money(grand):fmt0(grand)}</td></tr>`+
-    `<tr><td class="lbl" style="color:var(--muted)">Available hours <span class="muted">· ${capPpl.length} people</span></td>`+
+    `<tr><td class="lbl" style="color:var(--muted)">Available hours <span class="muted">· ${pplCountLabel(capPpl)}</span></td>`+
     withYearCols(colCapC.map(c=>`<td class="mcelln"><span class="h">${fmt0(c)}</span></td>`),
                  YIDX.map(ix=>`<td class="mcelln col-tot"><span class="h">${fmt0(sumIdx(colCapC,ix))}</span></td>`))+
     `<td class="mcelln col-tot"><span class="h">${fmt0(colCapC.reduce((a,b)=>a+b,0))}</span></td></tr>`+

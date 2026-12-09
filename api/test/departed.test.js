@@ -110,3 +110,38 @@ test("reference lists a departed person only while the plan references them", as
   assert.equal(leaver.endDate, fm(0) + "-15", "exit date exposed");
   assert.equal(ref.body.people.find(p => p.id === 905).active, true, "active people flagged true");
 });
+
+test("sync-side cleanup clears leftover open-month forecast past the exit", async () => {
+  const { clearDepartedForecast } = require("../src/store");
+  const db = fresh();
+  const seed = (rk, mk, hours) => db.run(
+    "INSERT INTO allocation (scenario, resource_key, target_key, month, hours, updated_by, updated_at, version) VALUES ('baseline',?,?,?,?,'x','2026-01-01',1)",
+    [rk, "prj:119", mk + "-01", hours]);
+  // 1) archived leaver, exit mid-current-month: past + exit month stay, later months go
+  const rk = await seedLeaver(db);                            // end_date = fm(0)-15
+  await seed(rk, fm(-1), 100); await seed(rk, fm(0), 60); await seed(rk, fm(1), 40); await seed(rk, fm(2), 40);
+  // 2) archived, no exit date on record: everything from the current month on goes
+  await db.run("INSERT INTO ref_person (id, name, role, dept, type, active) VALUES (901,'Ghost Person','','','employee',0)");
+  await seed("emp:901", fm(-1), 50); await seed("emp:901", fm(0), 50);
+  // 3) still active but exit date already set for NEXT month: only months past it go
+  await db.run("INSERT INTO ref_person (id, name, role, dept, type, active, end_date) VALUES (906,'Leaving Soon','','','employee',1,?)", [fm(1) + "-15"]);
+  await seed("emp:906", fm(1), 80); await seed("emp:906", fm(2), 80);
+  // 4) a normal active person is never touched
+  await db.run("INSERT INTO ref_person (id, name, role, dept, type, active) VALUES (902,'Still Here','','','employee',1)");
+  await seed("emp:902", fm(2), 120);
+
+  const cleared = await clearDepartedForecast(db, { upn: "system@odoo-sync" });
+  assert.equal(cleared, 4, "fm(1)+fm(2) of the leaver, fm(0) of the ghost, fm(2) of the pre-announced");
+  const left = (await db.all("SELECT resource_key, month FROM allocation ORDER BY resource_key, month"))
+    .map(r => `${r.resource_key}|${String(r.month).slice(0, 7)}`);
+  assert.deepEqual(left, [
+    `${rk}|${fm(-1)}`, `${rk}|${fm(0)}`,       // leaver's history + exit month
+    `emp:901|${fm(-1)}`,                       // ghost's history
+    `emp:902|${fm(2)}`,                        // active person untouched
+    `emp:906|${fm(1)}`,                        // works through the exit month
+  ]);
+  const audits = await db.all("SELECT entity_key FROM audit_log WHERE actor = 'system@odoo-sync' AND entity = 'allocation' AND action = 'delete'");
+  assert.equal(audits.length, 4, "every cleared row is audited");
+  // idempotent: a second run finds nothing
+  assert.equal(await clearDepartedForecast(db, { upn: "system@odoo-sync" }), 0);
+});

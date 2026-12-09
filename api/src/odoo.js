@@ -22,7 +22,7 @@
  */
 
 const { bestProjectMatch } = require("./match");
-const { reassignAllocations } = require("./store");
+const { reassignAllocations, clearDepartedForecast } = require("./store");
 
 const DEFAULT_TIMEOUT = 20000;
 
@@ -599,6 +599,10 @@ async function syncAll(db, odoo, { actualsFrom, actualsTo } = {}) {
   // Heal ids whose names were lost to the old delete-and-replace sync.
   try { out.backfill = await backfillNames(db, odoo); }
   catch (e) { out.backfill = `skipped (${e.message})`; }
+  // Leftover open-month forecast past someone's exit is noise nobody can work:
+  // clear it (runs AFTER backfillNames so freshly-learned exit dates count).
+  try { out.departed = await clearDepartedForecast(db, SYSTEM_USER); }
+  catch (e) { out.departed = `skipped (${e.message})`; }
   return out;
 }
 

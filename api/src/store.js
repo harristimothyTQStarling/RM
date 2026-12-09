@@ -293,6 +293,37 @@ async function putAllocation(db, user, a) {
   return { version: next, hours };
 }
 
+/**
+ * A departed person's forecast ends with them: the grid should only carry a
+ * person in months they were actually active. Once the sync knows someone is
+ * gone (archived in Odoo, or past their exit date), any OPEN-month hours past
+ * the exit month are leftovers nobody can work — this clears them, audited row
+ * by row, across every scenario. Closed months stay untouched (they are
+ * history, and the views read actuals there anyway), and the exit month keeps
+ * its hours — they worked part of it. Runs at the end of every Odoo sync.
+ */
+async function clearDepartedForecast(db, user) {
+  const curMonth = new Date().toISOString().slice(0, 7);
+  const rows = await db.all(
+    `SELECT a.id, a.scenario, a.resource_key, a.target_key, a.month, a.hours, p.active, p.end_date
+     FROM allocation a
+     JOIN ref_person p ON a.resource_key = 'emp:' || p.id
+     WHERE p.active = 0 OR p.end_date IS NOT NULL`);
+  let cleared = 0;
+  for (const r of rows) {
+    const m = String(r.month).slice(0, 7);
+    if (m < curMonth) continue;                                    // closed months are history
+    const act = r.active === true || Number(r.active) === 1;
+    const exit = r.end_date ? String(r.end_date).slice(0, 7) : null;
+    if (exit) { if (m <= exit) continue; }                         // the exit month was worked
+    else if (act) continue;                                        // active with no end date: a normal person
+    await db.run("DELETE FROM allocation WHERE id = ?", [r.id]);
+    await audit(db, user.upn, "allocation", `${r.scenario}|${r.resource_key}|${r.target_key}|${m}`, "delete", r.hours, null);
+    cleared++;
+  }
+  return cleared;
+}
+
 /** Batch write (bulk allocate / forecast import). Atomic: all or nothing, so a
  *  conflict midway can't leave half an import applied. */
 async function putAllocations(db, user, items) {
@@ -1000,4 +1031,4 @@ async function getChanges(db, from, to) {
       oldValue: e.old_value == null ? null : String(e.old_value), newValue: e.new_value == null ? null : String(e.new_value) })) };
 }
 
-module.exports = { getPlan, getReference, putAllocation, putAllocations, reassignAllocations, mapOpportunityToProject, putCapacity, putRate, putTbh, deleteTbh, shiftTbhForecast, moveTbaTarget, transferHours, normalizeTbaPools, roleSlug, tbaName, normShore, putImportMap, putProposedHire, putBillingType, putTarget, takeSnapshot, getChanges, Conflict, PastMonth, monthKey, currentMonthStart };
+module.exports = { getPlan, getReference, putAllocation, putAllocations, reassignAllocations, clearDepartedForecast, mapOpportunityToProject, putCapacity, putRate, putTbh, deleteTbh, shiftTbhForecast, moveTbaTarget, transferHours, normalizeTbaPools, roleSlug, tbaName, normShore, putImportMap, putProposedHire, putBillingType, putTarget, takeSnapshot, getChanges, Conflict, PastMonth, monthKey, currentMonthStart };
