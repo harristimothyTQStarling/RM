@@ -85,25 +85,29 @@ async function handle(db, req) {
 
   // ---- costing (COSTING_UPNS only — payroll-derived data never leaves the
   //      server for anyone else; enforcement is here, not in the UI) ----
-  // Costs are a per-person rate card entered in-app by the costing role:
-  // bi-weekly, monthly and hourly cost. The client derives each month's cost
-  // (monthly wins, else bi-weekly × 26/12, else hourly × that month's hours).
-  // Deliberately NOT written to audit_log: the audit feed is visible to every
-  // signed-in user and cost figures must never leak there — attribution lives
-  // in cost_rate.updated_by instead.
+  // Costs are per-resource rate cards entered in-app by the costing role, one
+  // REVISION per effective date (a raise = a new revision; history stays).
+  // The client derives each month's cost from the revision effective for that
+  // month (monthly wins, else annual ÷ 12, else bi-weekly × 26/12, else
+  // hourly × that month's hours). Deliberately NOT written to audit_log: the
+  // audit feed is visible to every signed-in user and cost figures must never
+  // leak there — attribution lives in cost_card.updated_by instead.
   if (path === "/api/cost" || path === "/api/cost/rate") {
     if (!canCost(user)) return json(403, { error: "costing role required" });
     if (method === "GET" && path === "/api/cost") {
-      const rows = await db.all("SELECT employee_id, annual, biweekly, monthly, hourly, updated_by, updated_at FROM cost_rate");
-      const tbhRows = await db.all("SELECT tbh_key, annual, biweekly, monthly, hourly, updated_by, updated_at FROM cost_rate_tbh");
+      const rows = await db.all("SELECT resource_key, effective, annual, biweekly, monthly, hourly, updated_by, updated_at FROM cost_card ORDER BY resource_key, effective");
       const n = (v) => (v === null || v === undefined ? null : Number(v));
-      const shape = (r) => ({ annual: n(r.annual), biweekly: n(r.biweekly), monthly: n(r.monthly), hourly: n(r.hourly),
+      const shape = (r) => ({ effective: String(r.effective).slice(0, 10),
+        annual: n(r.annual), biweekly: n(r.biweekly), monthly: n(r.monthly), hourly: n(r.hourly),
         updatedBy: r.updated_by, updatedAt: String(r.updated_at) });
-      return json(200, {
-        rates: rows.map(r => ({ employeeId: r.employee_id, ...shape(r) })),
-        // Projected cost of unfilled seats: one card per TBA role pool.
-        tbhRates: tbhRows.map(r => ({ tbhKey: r.tbh_key, ...shape(r) })),
-      });
+      const rates = [], tbhRates = [];
+      for (const r of rows) {
+        const k = String(r.resource_key);
+        if (k.startsWith("emp:")) rates.push({ employeeId: Number(k.slice(4)), ...shape(r) });
+        else if (k.startsWith("tbh:")) tbhRates.push({ tbhKey: k.slice(4), ...shape(r) });
+      }
+      // One entry per resource per effective date; the client groups them.
+      return json(200, { rates, tbhRates });
     }
     if (method === "PUT" && path === "/api/cost/rate") {
       // Editing the rate card is stricter than viewing it: COSTING_EDIT_UPNS
@@ -113,6 +117,13 @@ async function handle(db, req) {
       const id = tbhKey === null ? Number(body.employeeId) : null;
       if (tbhKey !== null && !/^[a-z0-9-]{1,80}$/.test(tbhKey)) return json(400, { error: "bad tbhKey" });
       if (tbhKey === null && !Number.isInteger(id)) return json(400, { error: "employeeId or tbhKey required" });
+      // Effective date of the revision being written. Absent = the 2026-01-01
+      // baseline (what undated legacy cards were migrated as).
+      const effective = body.effective == null || body.effective === "" ? "2026-01-01" : String(body.effective);
+      const em = /^(\d{4})-(\d{2})-(\d{2})$/.exec(effective);
+      if (!em || +em[2] < 1 || +em[2] > 12 || +em[3] < 1 || +em[3] > 31 || effective < "2000-01-01" || effective > "2100-01-01")
+        return json(400, { error: "effective must be a YYYY-MM-DD date" });
+      const rkey = tbhKey !== null ? `tbh:${tbhKey}` : `emp:${id}`;
       const num = (v) => {
         if (v === null || v === undefined || v === "") return null;
         const x = Number(v);
@@ -121,27 +132,21 @@ async function handle(db, req) {
       const annual = num(body.annual), biweekly = num(body.biweekly), monthly = num(body.monthly), hourly = num(body.hourly);
       if ([annual, biweekly, monthly, hourly].some(Number.isNaN)) return json(400, { error: "costs must be numbers >= 0" });
       if (annual === null && biweekly === null && monthly === null && hourly === null) {
+        // Clearing every field deletes THAT revision only — other effective
+        // dates keep the history. The retired single-card row goes with it so
+        // the boot-time migration can never resurrect a deleted card.
+        await db.run("DELETE FROM cost_card WHERE resource_key = ? AND effective = ?", [rkey, effective]);
         if (tbhKey !== null) await db.run("DELETE FROM cost_rate_tbh WHERE tbh_key = ?", [tbhKey]);
         else await db.run("DELETE FROM cost_rate WHERE employee_id = ?", [id]);
         return json(200, { ok: true, deleted: true });
       }
-      if (tbhKey !== null) {
-        await db.run(
-          `INSERT INTO cost_rate_tbh (tbh_key, annual, biweekly, monthly, hourly, updated_by, updated_at)
-           VALUES (?,?,?,?,?,?,?)
-           ON CONFLICT (tbh_key) DO UPDATE SET
-             annual=excluded.annual, biweekly=excluded.biweekly, monthly=excluded.monthly, hourly=excluded.hourly,
-             updated_by=excluded.updated_by, updated_at=excluded.updated_at`,
-          [tbhKey, annual, biweekly, monthly, hourly, user.upn, new Date().toISOString()]);
-        return json(200, { ok: true });
-      }
       await db.run(
-        `INSERT INTO cost_rate (employee_id, annual, biweekly, monthly, hourly, updated_by, updated_at)
-         VALUES (?,?,?,?,?,?,?)
-         ON CONFLICT (employee_id) DO UPDATE SET
+        `INSERT INTO cost_card (resource_key, effective, annual, biweekly, monthly, hourly, updated_by, updated_at)
+         VALUES (?,?,?,?,?,?,?,?)
+         ON CONFLICT (resource_key, effective) DO UPDATE SET
            annual=excluded.annual, biweekly=excluded.biweekly, monthly=excluded.monthly, hourly=excluded.hourly,
            updated_by=excluded.updated_by, updated_at=excluded.updated_at`,
-        [id, annual, biweekly, monthly, hourly, user.upn, new Date().toISOString()]);
+        [rkey, effective, annual, biweekly, monthly, hourly, user.upn, new Date().toISOString()]);
       return json(200, { ok: true });
     }
     return json(404, { error: "no such route" });
@@ -170,9 +175,17 @@ async function handle(db, req) {
   // stay behind the costing role on /api/cost.
   if (method === "GET" && path === "/api/tbh/cost") {
     if (!canEdit(user)) return FORBID;
-    const rows = await db.all("SELECT tbh_key, annual, hourly FROM cost_rate_tbh");
+    // One entry per pool: its revision effective TODAY (latest effective <=
+    // today, else the pool's earliest — same rule the costing views apply).
+    const rows = await db.all("SELECT resource_key, effective, annual, hourly FROM cost_card WHERE resource_key LIKE 'tbh:%' ORDER BY resource_key, effective");
+    const today = new Date().toISOString().slice(0, 10);
+    const cur = new Map();   // key -> row; rows arrive effective-ascending
+    for (const r of rows) {
+      const k = String(r.resource_key).slice(4);
+      if (!cur.has(k) || String(r.effective).slice(0, 10) <= today) cur.set(k, r);
+    }
     const n = (v) => (v === null || v === undefined ? null : Number(v));
-    return json(200, { tbhRates: rows.map(r => ({ tbhKey: r.tbh_key, annual: n(r.annual), hourly: n(r.hourly) })) });
+    return json(200, { tbhRates: [...cur].map(([k, r]) => ({ tbhKey: k, annual: n(r.annual), hourly: n(r.hourly) })) });
   }
 
   // Change history between two dates. Open to every signed-in user: it carries

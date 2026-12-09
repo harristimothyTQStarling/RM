@@ -263,10 +263,9 @@ CREATE TABLE IF NOT EXISTS ref_cost (
   PRIMARY KEY (employee_id, month)
 );
 
--- Fully loaded cost rate card per person, entered in-app by the costing role
--- (COSTING_UPNS) and only ever served to it. Any of the three may be set; the
--- client derives a month's cost as: monthly, else bi-weekly x 26/12, else
--- hourly x that month's hours.
+-- RETIRED (kept so existing databases keep their data; see cost_card): the
+-- single-card-per-person layout, migrated into cost_card (effective
+-- 2026-01-01) by the INSERT below.
 CREATE TABLE IF NOT EXISTS cost_rate (
   employee_id INT           PRIMARY KEY,   -- odoo person id (ref_person.id)
   annual      NUMERIC(12,2),
@@ -278,9 +277,9 @@ CREATE TABLE IF NOT EXISTS cost_rate (
 );
 ALTER TABLE cost_rate ADD COLUMN IF NOT EXISTS annual NUMERIC(12,2);
 
--- Projected fully loaded cost of an UNFILLED seat: one card per TBA role pool
--- (tbh.tbh_key), entered as salary or hourly like a person's. Lets margins
--- carry the expected cost of planned hires instead of pretending they're free.
+-- RETIRED (kept so existing databases keep their data; see cost_card):
+-- projected cost of an unfilled TBA seat, migrated into cost_card ('tbh:'
+-- keys) by the INSERT below.
 CREATE TABLE IF NOT EXISTS cost_rate_tbh (
   tbh_key    VARCHAR(80)   PRIMARY KEY,
   annual     NUMERIC(12,2),
@@ -290,6 +289,37 @@ CREATE TABLE IF NOT EXISTS cost_rate_tbh (
   updated_by VARCHAR(256) NOT NULL,
   updated_at TIMESTAMPTZ  NOT NULL
 );
+
+-- Fully loaded cost cards, entered in-app by the costing role (COSTING_UPNS)
+-- and only ever served to it — one row per resource per EFFECTIVE DATE, so a
+-- raise lands as a new revision and history stays intact. resource_key is
+-- 'emp:<ref_person.id>' or 'tbh:<tbh_key>'. A month's cost uses the latest
+-- revision whose effective month <= that month (the earliest revision covers
+-- months before it); within a revision: monthly, else annual / 12, else
+-- bi-weekly x 26/12, else hourly x that month's hours.
+CREATE TABLE IF NOT EXISTS cost_card (
+  resource_key VARCHAR(96)   NOT NULL,
+  effective    DATE          NOT NULL,
+  annual       NUMERIC(12,2),
+  biweekly     NUMERIC(12,2),
+  monthly      NUMERIC(12,2),
+  hourly       NUMERIC(12,2),
+  updated_by   VARCHAR(256)  NOT NULL,
+  updated_at   TIMESTAMPTZ   NOT NULL,
+  PRIMARY KEY (resource_key, effective)
+);
+-- One-time migration of the retired single-card tables: a legacy card with no
+-- effective date becomes the 2026-01-01 baseline revision. Idempotent — a
+-- resource that already has any cost_card revision is left alone, so deleting
+-- a revision in-app is never undone (delete clears the legacy row too).
+INSERT INTO cost_card (resource_key, effective, annual, biweekly, monthly, hourly, updated_by, updated_at)
+SELECT 'emp:' || r.employee_id, '2026-01-01', r.annual, r.biweekly, r.monthly, r.hourly, r.updated_by, r.updated_at
+FROM cost_rate r
+WHERE NOT EXISTS (SELECT 1 FROM cost_card c WHERE c.resource_key = 'emp:' || r.employee_id);
+INSERT INTO cost_card (resource_key, effective, annual, biweekly, monthly, hourly, updated_by, updated_at)
+SELECT 'tbh:' || r.tbh_key, '2026-01-01', r.annual, r.biweekly, r.monthly, r.hourly, r.updated_by, r.updated_at
+FROM cost_rate_tbh r
+WHERE NOT EXISTS (SELECT 1 FROM cost_card c WHERE c.resource_key = 'tbh:' || r.tbh_key);
 ALTER TABLE ref_project ADD COLUMN IF NOT EXISTS billing_type VARCHAR(16) NOT NULL DEFAULT 'tm';
 
 -- Daily snapshot of the baseline plan (allocations + pair rates), written by

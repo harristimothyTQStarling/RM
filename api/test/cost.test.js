@@ -3,8 +3,10 @@
  * Costing role — the contract:
  *   - /api/cost and /api/cost/rate are COSTING_UPNS-only (default tim@),
  *     fail closed, and never leak payroll-derived data to editors or viewers
- *   - costs are a per-person RATE CARD entered in-app: bi-weekly, monthly and
- *     hourly. PUT upserts a person's card; clearing all three deletes it.
+ *   - costs are per-resource RATE CARDS entered in-app, one REVISION per
+ *     effective date (no effective = the 2026-01-01 baseline). PUT upserts a
+ *     revision; clearing every field deletes that revision only, so history
+ *     stays intact.
  */
 const test = require("node:test");
 const assert = require("node:assert");
@@ -88,6 +90,60 @@ test("validation: bad ids and negative or non-numeric costs are rejected", async
   assert.equal((await put(db, TIM, { employeeId: 1, monthly: -5 })).status, 400, "negative refused");
   assert.equal((await put(db, TIM, { employeeId: 1, hourly: "abc" })).status, 400);
   assert.deepEqual((await call(db, "GET", "/api/cost", null, TIM)).body.rates, [], "nothing was written");
+});
+
+test("effective-dated revisions: history is kept, served per date, deletable one at a time", async () => {
+  const db = fresh();
+  // Melissa's example: $125k through 2026, $220k from Jan 1 2027.
+  assert.equal((await put(db, TIM, { employeeId: 7, annual: 125000, hourly: 74.75 })).status, 200, "no effective = 2026-01-01 baseline");
+  assert.equal((await put(db, TIM, { employeeId: 7, effective: "2027-01-01", annual: 220000, hourly: 131.57 })).status, 200);
+
+  let got = (await call(db, "GET", "/api/cost", null, TIM)).body.rates;
+  assert.deepEqual(got.map(r => [r.employeeId, r.effective, r.annual]),
+    [[7, "2026-01-01", 125000], [7, "2027-01-01", 220000]],
+    "both revisions served, effective-ascending — 2026 keeps the historical cost");
+
+  // Re-PUT at the same effective date revises in place (no duplicate revision).
+  assert.equal((await put(db, TIM, { employeeId: 7, effective: "2027-01-01", annual: 221000 })).status, 200);
+  got = (await call(db, "GET", "/api/cost", null, TIM)).body.rates;
+  assert.deepEqual(got.map(r => [r.effective, r.annual]), [["2026-01-01", 125000], ["2027-01-01", 221000]]);
+
+  // Clearing every field deletes THAT revision; the baseline survives.
+  assert.equal((await put(db, TIM, { employeeId: 7, effective: "2027-01-01" })).body.deleted, true);
+  got = (await call(db, "GET", "/api/cost", null, TIM)).body.rates;
+  assert.deepEqual(got.map(r => [r.effective, r.annual]), [["2026-01-01", 125000]], "history intact after deleting a future revision");
+
+  // Validation: effective must be a plausible date.
+  assert.equal((await put(db, TIM, { employeeId: 7, effective: "2027-13-01", annual: 1 })).status, 400);
+  assert.equal((await put(db, TIM, { employeeId: 7, effective: "junk", annual: 1 })).status, 400);
+
+  // TBA pools get revisions the same way.
+  assert.equal((await put(db, TIM, { tbhKey: "tba-pm-onshore", hourly: 85 })).status, 200);
+  assert.equal((await put(db, TIM, { tbhKey: "tba-pm-onshore", effective: "2027-01-01", hourly: 92 })).status, 200);
+  const tbh = (await call(db, "GET", "/api/cost", null, TIM)).body.tbhRates;
+  assert.deepEqual(tbh.map(r => [r.tbhKey, r.effective, r.hourly]),
+    [["tba-pm-onshore", "2026-01-01", 85], ["tba-pm-onshore", "2027-01-01", 92]]);
+});
+
+test("legacy single-card tables migrate to 2026-01-01 baseline revisions, once", async () => {
+  const { COST_CARD_MIGRATION } = require("../src/db");
+  const db = fresh();   // migration already ran at open (both tables empty)
+  await db.run("INSERT INTO cost_rate (employee_id, annual, biweekly, monthly, hourly, updated_by, updated_at) VALUES (5, 125000, null, null, 74.75, 'x', '2026-01-01')");
+  await db.run("INSERT INTO cost_rate_tbh (tbh_key, annual, biweekly, monthly, hourly, updated_by, updated_at) VALUES ('tba-dev-onshore', 100000, null, null, 59.8, 'x', '2026-01-01')");
+  // A person who ALREADY has a revision must not be touched by the migration
+  // (that's what makes an in-app delete stick across restarts).
+  await db.run("INSERT INTO cost_rate (employee_id, annual, biweekly, monthly, hourly, updated_by, updated_at) VALUES (6, 90000, null, null, null, 'x', '2026-01-01')");
+  await put(db, TIM, { employeeId: 6, effective: "2026-06-01", annual: 95000 });
+
+  for (const sql of COST_CARD_MIGRATION) await db.run(sql);   // what the next boot runs
+  const got = (await call(db, "GET", "/api/cost", null, TIM)).body;
+  assert.deepEqual(got.rates.map(r => [r.employeeId, r.effective, r.annual]),
+    [[5, "2026-01-01", 125000], [6, "2026-06-01", 95000]],
+    "undated legacy card became the 2026-01-01 baseline; already-revised person untouched");
+  assert.deepEqual(got.tbhRates.map(r => [r.tbhKey, r.effective, r.annual]), [["tba-dev-onshore", "2026-01-01", 100000]]);
+
+  for (const sql of COST_CARD_MIGRATION) await db.run(sql);   // idempotent
+  assert.equal((await call(db, "GET", "/api/cost", null, TIM)).body.rates.length, 2, "re-running adds nothing");
 });
 
 test("cost edits never reach the audit feed (visible to every signed-in user)", async () => {

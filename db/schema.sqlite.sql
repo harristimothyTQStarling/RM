@@ -207,10 +207,8 @@ CREATE TABLE IF NOT EXISTS ref_cost (
   PRIMARY KEY (employee_id, month)
 );
 
--- Fully loaded cost rate card per person, entered in-app by the costing role
--- (COSTING_UPNS) and only ever served to it. Any of the three may be set; the
--- client derives a month's cost as: monthly, else bi-weekly x 26/12, else
--- hourly x that month's hours.
+-- RETIRED (kept so existing files open; see cost_card): the single-card-per-
+-- person layout, migrated into cost_card (effective 2026-01-01) on first boot.
 CREATE TABLE IF NOT EXISTS cost_rate (
   employee_id INTEGER PRIMARY KEY,   -- Odoo person id (ref_person.id)
   annual      REAL,
@@ -221,9 +219,8 @@ CREATE TABLE IF NOT EXISTS cost_rate (
   updated_at  TEXT NOT NULL
 );
 
--- Projected fully loaded cost of an UNFILLED seat: one card per TBA role pool
--- (tbh.tbh_key), entered as salary or hourly like a person's. Lets margins
--- carry the expected cost of planned hires instead of pretending they're free.
+-- RETIRED (kept so existing files open; see cost_card): projected cost of an
+-- unfilled TBA seat, migrated into cost_card ('tbh:' keys) on first boot.
 CREATE TABLE IF NOT EXISTS cost_rate_tbh (
   tbh_key    TEXT PRIMARY KEY,
   annual     REAL,
@@ -232,6 +229,25 @@ CREATE TABLE IF NOT EXISTS cost_rate_tbh (
   hourly     REAL,
   updated_by TEXT NOT NULL,
   updated_at TEXT NOT NULL
+);
+
+-- Fully loaded cost cards, entered in-app by the costing role (COSTING_UPNS)
+-- and only ever served to it — one row per resource per EFFECTIVE DATE, so a
+-- raise lands as a new revision and history stays intact. resource_key is
+-- 'emp:<ref_person.id>' or 'tbh:<tbh_key>'. A month's cost uses the latest
+-- revision whose effective month <= that month (the earliest revision covers
+-- months before it); within a revision: monthly, else annual / 12, else
+-- bi-weekly x 26/12, else hourly x that month's hours.
+CREATE TABLE IF NOT EXISTS cost_card (
+  resource_key TEXT NOT NULL,
+  effective    TEXT NOT NULL,        -- 'YYYY-MM-DD'
+  annual       REAL,
+  biweekly     REAL,
+  monthly      REAL,
+  hourly       REAL,
+  updated_by   TEXT NOT NULL,
+  updated_at   TEXT NOT NULL,
+  PRIMARY KEY (resource_key, effective)
 );
 
 -- Daily snapshot of the baseline plan (allocations + pair rates), written by

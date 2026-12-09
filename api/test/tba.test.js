@@ -182,7 +182,7 @@ const { as: asUser, call: callApi, fm: fmx } = require("./helpers");
 process.env.EDITOR_UPNS = process.env.EDITOR_UPNS || "tim@tqstarling.com";
 const TIMH = asUser("tim@tqstarling.com");
 
-test("a new TBA pool requires a projected cost; the card lands in cost_rate_tbh", async () => {
+test("a new TBA pool requires a projected cost; the card lands in cost_card", async () => {
   const db = open({ driver: "sqlite", file: ":memory:" });
   const mk = (body) => callApi(db, "PUT", "/api/tbh", body, TIMH);
 
@@ -191,7 +191,7 @@ test("a new TBA pool requires a projected cost; the card lands in cost_rate_tbh"
   assert.match(bare.body.error, /projected cost/);
 
   assert.equal((await mk({ tbhKey: "tba-architect-onshore", name: "TBA - Architect (Onshore)", role: "Architect", cost: { annual: 160000, hourly: 95.69 } })).status, 200);
-  const card = await db.get("SELECT annual, hourly FROM cost_rate_tbh WHERE tbh_key='tba-architect-onshore'");
+  const card = await db.get("SELECT annual, hourly FROM cost_card WHERE resource_key='tbh:tba-architect-onshore'");
   assert.deepEqual(card, { annual: 160000, hourly: 95.69 }, "cost card written with the pool");
 
   // updating the existing pool (e.g. dept change) needs no cost
@@ -199,7 +199,7 @@ test("a new TBA pool requires a projected cost; the card lands in cost_rate_tbh"
 
   // a seat clone inherits via costFrom
   assert.equal((await mk({ tbhKey: "tba-architect-onshore-2", name: "TBA - Architect (Onshore) #2", role: "Architect", costFrom: "tba-architect-onshore" })).status, 200);
-  const seat = await db.get("SELECT annual FROM cost_rate_tbh WHERE tbh_key='tba-architect-onshore-2'");
+  const seat = await db.get("SELECT annual FROM cost_card WHERE resource_key='tbh:tba-architect-onshore-2'");
   assert.equal(Number(seat.annual), 160000, "seat inherited the source card");
 
   // costFrom pointing at an uncosted pool does not satisfy the rule
@@ -207,19 +207,21 @@ test("a new TBA pool requires a projected cost; the card lands in cost_rate_tbh"
 
   // the bulk import path is exempt (cannot prompt) - pools stay uncosted + flagged
   assert.equal((await mk({ tbhKey: "tba-imported-onshore", name: "TBA - Imported (Onshore)", role: "Imported", source: "import" })).status, 200);
-  assert.equal(await db.get("SELECT 1 AS x FROM cost_rate_tbh WHERE tbh_key='tba-imported-onshore'"), undefined);
+  assert.equal(await db.get("SELECT 1 AS x FROM cost_card WHERE resource_key='tbh:tba-imported-onshore'"), undefined);
 
   assert.equal((await mk({ tbhKey: "tba-bad-onshore", name: "x", role: "x", cost: { hourly: -4 } })).status, 400, "negative cost refused");
 });
 
-test("a shore move's twin pool inherits the source projected-cost card", async () => {
+test("a shore move's twin pool inherits the source pool's cost revisions", async () => {
   const db = open({ driver: "sqlite", file: ":memory:" });
   seedSeat(db, "tba-senior-qa-onshore", "TBA - Senior QA (Onshore)", "Senior QA", { shore: "onshore" });
-  db.run("INSERT INTO cost_rate_tbh (tbh_key,annual,biweekly,monthly,hourly,updated_by,updated_at) VALUES ('tba-senior-qa-onshore',120000,5422.22,12200,71.76,'x','2026-01-01')");
+  db.run("INSERT INTO cost_card (resource_key,effective,annual,biweekly,monthly,hourly,updated_by,updated_at) VALUES ('tbh:tba-senior-qa-onshore','2026-01-01',120000,5422.22,12200,71.76,'x','2026-01-01')");
+  db.run("INSERT INTO cost_card (resource_key,effective,annual,biweekly,monthly,hourly,updated_by,updated_at) VALUES ('tbh:tba-senior-qa-onshore','2027-01-01',130000,5874.07,13216.67,77.75,'x','2026-01-01')");
   seedAlloc(db, "tbh:tba-senior-qa-onshore", "prj:103", "2099-09", 30);
   await moveTbaTarget(db, U, { tbhKey: "tba-senior-qa-onshore", targetKey: "prj:103", shore: "offshore" });
-  const twin = await db.get("SELECT annual, hourly FROM cost_rate_tbh WHERE tbh_key='tba-senior-qa-offshore'");
-  assert.deepEqual(twin, { annual: 120000, hourly: 71.76 }, "twin pool costed from the source");
+  const twin = await db.all("SELECT effective, annual FROM cost_card WHERE resource_key='tbh:tba-senior-qa-offshore' ORDER BY effective");
+  assert.deepEqual(twin, [{ effective: "2026-01-01", annual: 120000 }, { effective: "2027-01-01", annual: 130000 }],
+    "twin pool inherited every revision");
 });
 
 test("existing pools: cost revisions upsert the card; /api/tbh/cost is editor-gated", async () => {
@@ -227,14 +229,14 @@ test("existing pools: cost revisions upsert the card; /api/tbh/cost is editor-ga
   const mk = (body, who) => callApi(db, "PUT", "/api/tbh", body, who || TIMH);
   assert.equal((await mk({ tbhKey: "tba-pm-onshore", name: "TBA - PM (Onshore)", role: "PM", cost: { annual: 140000, hourly: 83.73 } })).status, 200);
 
-  // revise the existing pool: hourly-only replaces the card
+  // revise the existing pool: hourly-only replaces the latest revision
   assert.equal((await mk({ tbhKey: "tba-pm-onshore", name: "TBA - PM (Onshore)", role: "PM", cost: { hourly: 95 } })).status, 200);
-  let card = await db.get("SELECT annual, hourly FROM cost_rate_tbh WHERE tbh_key='tba-pm-onshore'");
-  assert.deepEqual(card, { annual: null, hourly: 95 }, "revision replaced the card");
+  let card = await db.all("SELECT annual, hourly FROM cost_card WHERE resource_key='tbh:tba-pm-onshore'");
+  assert.deepEqual(card, [{ annual: null, hourly: 95 }], "revision replaced the latest card, no extra revision spawned");
 
   // an update WITHOUT cost leaves the card alone
   assert.equal((await mk({ tbhKey: "tba-pm-onshore", name: "TBA - PM (Onshore)", role: "PM", dept: "Delivery" })).status, 200);
-  card = await db.get("SELECT hourly FROM cost_rate_tbh WHERE tbh_key='tba-pm-onshore'");
+  card = await db.get("SELECT hourly FROM cost_card WHERE resource_key='tbh:tba-pm-onshore'");
   assert.equal(Number(card.hourly), 95, "dept change did not touch the card");
 
   // bad revision values are refused

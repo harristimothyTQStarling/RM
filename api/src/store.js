@@ -457,6 +457,32 @@ async function putRate(db, user, b) {
 }
 
 /* --------------------------------------------------------------------- tbh -- */
+/* Upsert a TBA pool's projected-cost revision in cost_card. Quick edits (the
+   TBA tab fields, pool creation) land on the pool's LATEST revision — or start
+   one dated today — so the costing sheet's effective-date history isn't
+   spammed with a revision per keystroke; deliberate revisions are added with
+   an explicit effective date on the Resource costs sheet. */
+async function upsertTbhCard(db, user, tbhKey, vals) {
+  const rkey = `tbh:${tbhKey}`;
+  const last = await db.get("SELECT effective FROM cost_card WHERE resource_key = ? ORDER BY effective DESC LIMIT 1", [rkey]);
+  const eff = last ? String(last.effective).slice(0, 10) : new Date().toISOString().slice(0, 10);
+  await db.run(
+    `INSERT INTO cost_card (resource_key, effective, annual, biweekly, monthly, hourly, updated_by, updated_at)
+     VALUES (?,?,?,?,?,?,?,?)
+     ON CONFLICT (resource_key, effective) DO UPDATE SET
+       annual=excluded.annual, biweekly=excluded.biweekly, monthly=excluded.monthly, hourly=excluded.hourly,
+       updated_by=excluded.updated_by, updated_at=excluded.updated_at`,
+    [rkey, eff, ...vals, user.upn, nowIso()]);
+}
+/* Copy every cost revision from one TBA pool to another (seat clones, shore
+   twins). Existing revisions on the destination win. */
+async function copyTbhCards(db, user, fromKey, toKey) {
+  await db.run(
+    `INSERT INTO cost_card (resource_key, effective, annual, biweekly, monthly, hourly, updated_by, updated_at)
+     SELECT ?, effective, annual, biweekly, monthly, hourly, ?, ? FROM cost_card WHERE resource_key = ?
+     ON CONFLICT (resource_key, effective) DO NOTHING`,
+    [`tbh:${toKey}`, user.upn, nowIso(), `tbh:${fromKey}`]);
+}
 async function putTbh(db, user, t) {
   const scenario = t.scenario || "baseline";
   const start = t.start ? monthKey(t.start) : null;
@@ -474,22 +500,16 @@ async function putTbh(db, user, t) {
     const vals = ["annual", "biweekly", "monthly", "hourly"].map(k => num(c[k]));
     if (vals.some(Number.isNaN)) { const e = new Error("projected cost values must be numbers >= 0"); e.code = "bad_request"; throw e; }
     const has = vals.some(v => v !== null && v > 0);
-    let src = null;
-    if (!has && t.costFrom) src = await db.get("SELECT annual, biweekly, monthly, hourly FROM cost_rate_tbh WHERE tbh_key = ?", [String(t.costFrom)]);
+    let src = false;
+    if (!has && t.costFrom) src = !!(await db.get("SELECT resource_key FROM cost_card WHERE resource_key = ? LIMIT 1", [`tbh:${String(t.costFrom)}`]));
     if (!has && !src && t.source !== "import") {
       const e = new Error("a projected cost (salary or hourly) is required for a new TBA pool");
       e.code = "bad_request"; throw e;
     }
     await db.run("INSERT INTO tbh (scenario, tbh_key, name, role, dept, shore, start_month, capacity, updated_by, updated_at, version) VALUES (?,?,?,?,?,?,?,?,?,?,1)",
       [scenario, t.tbhKey, t.name, t.role || "", t.dept || "", shore, start, t.cap == null ? null : Number(t.cap), user.upn, nowIso()]);
-    const card = has ? vals : src ? [src.annual, src.biweekly, src.monthly, src.hourly] : null;
-    if (card) await db.run(
-      `INSERT INTO cost_rate_tbh (tbh_key, annual, biweekly, monthly, hourly, updated_by, updated_at)
-       VALUES (?,?,?,?,?,?,?)
-       ON CONFLICT (tbh_key) DO UPDATE SET
-         annual=excluded.annual, biweekly=excluded.biweekly, monthly=excluded.monthly, hourly=excluded.hourly,
-         updated_by=excluded.updated_by, updated_at=excluded.updated_at`,
-      [t.tbhKey, ...card, user.upn, nowIso()]);
+    if (has) await upsertTbhCard(db, user, t.tbhKey, vals);
+    else if (src) await copyTbhCards(db, user, String(t.costFrom), t.tbhKey);   // seat clone: full revision history
     await audit(db, user.upn, "tbh", `${scenario}|${t.tbhKey}`, "insert", null, t.name);
     return { version: 1 };
   }
@@ -504,13 +524,7 @@ async function putTbh(db, user, t) {
       const x = Number(v); return Number.isFinite(x) && x >= 0 ? Math.round(x * 100) / 100 : NaN; };
     const vals = ["annual", "biweekly", "monthly", "hourly"].map(k => num(t.cost[k]));
     if (vals.some(Number.isNaN)) { const e = new Error("projected cost values must be numbers >= 0"); e.code = "bad_request"; throw e; }
-    if (vals.some(v => v !== null && v > 0)) await db.run(
-      `INSERT INTO cost_rate_tbh (tbh_key, annual, biweekly, monthly, hourly, updated_by, updated_at)
-       VALUES (?,?,?,?,?,?,?)
-       ON CONFLICT (tbh_key) DO UPDATE SET
-         annual=excluded.annual, biweekly=excluded.biweekly, monthly=excluded.monthly, hourly=excluded.hourly,
-         updated_by=excluded.updated_by, updated_at=excluded.updated_at`,
-      [t.tbhKey, ...vals, user.upn, nowIso()]);
+    if (vals.some(v => v !== null && v > 0)) await upsertTbhCard(db, user, t.tbhKey, vals);
   }
   await audit(db, user.upn, "tbh", `${scenario}|${t.tbhKey}`, "update", null, t.name);
   return { version: next };
@@ -714,12 +728,8 @@ async function moveTbaTarget(db, user, { tbhKey, targetKey, shore, scenario = "b
       await db.run("INSERT INTO tbh (scenario, tbh_key, name, role, dept, shore, start_month, capacity, updated_by, updated_at, version) VALUES (?,?,?,?,?,?,NULL,NULL,?,?,1)",
         [scenario, destSlug, tbaName(src.role, destShore), src.role, src.dept || "", destShore, user.upn, nowIso()]);
       // Projected cost is mandatory on new pools: the twin inherits the source
-      // pool's card (same role — best available estimate for the other shore).
-      await db.run(
-        `INSERT INTO cost_rate_tbh (tbh_key, annual, biweekly, monthly, hourly, updated_by, updated_at)
-         SELECT ?, annual, biweekly, monthly, hourly, ?, ? FROM cost_rate_tbh WHERE tbh_key = ?
-         ON CONFLICT (tbh_key) DO NOTHING`,
-        [destSlug, user.upn, nowIso(), tbhKey]);
+      // pool's cost revisions (same role — best estimate for the other shore).
+      await copyTbhCards(db, user, tbhKey, destSlug);
       await audit(db, user.upn, "tbh", `${scenario}|${destSlug}`, "insert", null, tbaName(src.role, destShore));
     }
     let moved = 0, merged = 0;

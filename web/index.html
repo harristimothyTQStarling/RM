@@ -1808,9 +1808,10 @@ function createPool(key,name,role,dept,shore,costOpts){
     .then(()=>status("Saved"))
     .catch(e=>{ toast("Role pool not saved: "+e.message); bootstrap(); });   // resync drops the phantom pool
   if(COST.rates){ // keep the costing cache warm for the margin tabs
-    if(costOpts&&costOpts.cost) COST.rates.set("tbh-"+key,{tbhKey:key,...costOpts.cost});
+    const today=new Date().toISOString().slice(0,10);
+    if(costOpts&&costOpts.cost) COST.rates.set("tbh-"+key,{revs:[{tbhKey:key,effective:today,...costOpts.cost}]});
     else if(costOpts&&costOpts.costFrom&&COST.rates.has("tbh-"+costOpts.costFrom))
-      COST.rates.set("tbh-"+key,{...COST.rates.get("tbh-"+costOpts.costFrom),tbhKey:key});
+      COST.rates.set("tbh-"+key,{revs:COST.rates.get("tbh-"+costOpts.costFrom).revs.map(r=>({...r,tbhKey:key}))});
   }
   if(TBHCOST){ // and the hiring tab's edit fields
     if(costOpts&&costOpts.cost) TBHCOST.set(key,{annual:costOpts.cost.annual??null,hourly:costOpts.cost.hourly??null});
@@ -2505,7 +2506,7 @@ function renderCrmCheck(){
   let noCost=null;   // null = section hidden for this user
   if(ME&&ME.canCost){
     if(!COST.rates){ loadCost(); noCost="loading"; }
-    else noCost=allPeople().filter(p=>p.type!=="tbh" && !costRateOf(p.id))
+    else noCost=allPeople().filter(p=>p.type!=="tbh" && !costRevsOf(p.id).length)
       .filter(p=> !q || p.name.toLowerCase().includes(q) || (p.role||"").toLowerCase().includes(q))
       .map(p=>{ let open=0; MONTHS.forEach(m=>{ if(!isPastMi(m.mi)) open+=personMonthTotal(p.id,m.key); });
         return {p,open}; })
@@ -2601,22 +2602,37 @@ async function loadCost(force){
   COST.loading=true; COST.err=null;
   try{
     const r=await api("GET","/api/cost");
-    COST.rates=new Map((r.rates||[]).map(x=>[String(x.employeeId),x]));
+    // One map entry per resource; .revs = that resource's cost revisions,
+    // effective-ascending (the server sends one row per effective date).
     // Projected costs of unfilled seats live under the pool's UI id, so every
     // cost lookup (margins, effective column) works unchanged for TBA pools.
-    (r.tbhRates||[]).forEach(x=>COST.rates.set("tbh-"+x.tbhKey,x));
+    COST.rates=new Map();
+    const add=(k,x)=>{ const e=COST.rates.get(k)||{revs:[]}; e.revs.push(x); COST.rates.set(k,e); };
+    (r.rates||[]).forEach(x=>add(String(x.employeeId),x));
+    (r.tbhRates||[]).forEach(x=>add("tbh-"+x.tbhKey,x));
+    COST.rates.forEach(e=>e.revs.sort((a,b)=>a.effective<b.effective?-1:a.effective>b.effective?1:0));
   }catch(e){ COST.err=e.message; }
   COST.loading=false;
   if(VIEW==="costing") renderCosting();
   else if(VIEW==="projMargin") renderProjMargin();
   else if(VIEW==="crmCheck") renderCrmCheck();
 }
-/* A month's fully loaded cost from the person's rate card: monthly wins, else
-   annual ÷ 12, else bi-weekly × 26/12, else hourly × that month's hours (actual
-   hours for closed months, forecast onward — personMonthTotal reads the right
-   source). Salaried people typically carry annual + hourly (2040h basis); the
-   annual figure drives the monthly cost, the hourly is reference. */
-function costRateOf(pid){ return COST.rates? COST.rates.get(String(pid)) : null; }
+/* A month's fully loaded cost comes from the revision IN FORCE that month: the
+   latest card whose effective month <= the month (months before the first
+   revision use that first, baseline card — undated legacy cards were migrated
+   as effective 2026-01-01). Within a revision: monthly wins, else annual ÷ 12,
+   else bi-weekly × 26/12, else hourly × that month's hours (actual hours for
+   closed months, forecast onward — personMonthTotal reads the right source).
+   Salaried people typically carry annual + hourly (2040h basis); the annual
+   figure drives the monthly cost, the hourly is reference. */
+function costRevsOf(pid){ const e=COST.rates&&COST.rates.get(String(pid)); return e? e.revs : []; }
+function costRateAt(pid,mkey){
+  const revs=costRevsOf(pid); if(!revs.length) return null;
+  let r=revs[0];
+  for(const x of revs){ if(x.effective.slice(0,7)<=mkey) r=x; else break; }
+  return r;
+}
+function costRateOf(pid){ return costRateAt(pid,CURRENT_KEY); }   // the card in force today
 function costBasis(r){ return !r? "" : r.monthly!=null? "monthly" : r.annual!=null? "annual ÷12" : r.biweekly!=null? "bi-weekly ×26/12" : r.hourly!=null? "hourly × hours" : ""; }
 /* Fraction of a month's weekdays inside the person's Odoo employment window
    (hire date … offboarding date). 0 before hire and after departure; partial
@@ -2633,7 +2649,7 @@ function employmentFactor(p,mkey){
   return n/days.length;
 }
 function personMonthCost(pid,mkey){
-  const r=costRateOf(pid); if(!r) return 0;
+  const r=costRateAt(pid,mkey); if(!r) return 0;
   const f=employmentFactor(personById(pid),mkey);
   if(f<=0) return 0;
   const r2=n=>Math.round(n*100)/100;
@@ -2694,8 +2710,8 @@ function renderCosting(){
   const acc={employee:mkAcc(),contractor:mkAcc(),tbh:mkAcc(),team:mkAcc()};
   let body="";
   ppl.forEach(p=>{
-    const basis=costBasis(costRateOf(p.id));
-    const cells=MONTHS.map(m=>({ rev:personMonthRevenue(p.id,m), cost:personMonthCost(p.id,m.key), kind:basis }));
+    const basis=costBasis(costRateOf(p.id));   // today's card, for the drill rows
+    const cells=MONTHS.map(m=>({ rev:personMonthRevenue(p.id,m), cost:personMonthCost(p.id,m.key), kind:costBasis(costRateAt(p.id,m.key)) }));
     if(!cells.some(c=>c.rev>0||c.cost>0)) return;      // nothing to show for this person
     const a=acc[p.type]||acc.employee; a.n++; acc.team.n++;
     let rrev=0,rcost=0;
@@ -2706,7 +2722,7 @@ function renderCosting(){
     const badge=p.type==="tbh"?" <span class='badge tbh'>TBA</span>":p.type==="contractor"?" <span class='badge contractor'>Con</span>":"";
     // employment window from Odoo (costs are prorated to it); no end date = still employed
     const subNote=p.type==="tbh"
-      ? `${esc(p.role||"—")} · unfilled seat — ${costRateOf(p.id)?"projected cost applied":"planned revenue, no cost entered"}`
+      ? `${esc(p.role||"—")} · unfilled seat — ${costRevsOf(p.id).length?"projected cost applied":"planned revenue, no cost entered"}`
       : `${esc(p.role||"—")} · start ${p.hireDate||"—"} · end ${p.endDate||"current"}`;
     const ytds=YIDX.map(ix=>costCell(sumIdx(cells.map(c=>c.rev),ix),sumIdx(cells.map(c=>c.cost),ix),"","col-tot"));
     const isOpen=emOpen.has(String(p.id));
@@ -2748,7 +2764,8 @@ function renderCosting(){
   const note=`<div class="legend" style="margin-top:6px"><span>`+
     (COST.rates.size? `${COST.rates.size} ${COST.rates.size===1?"person has":"people have"} a cost rate. `
                     : `<b>No cost data yet.</b> Use Resource costs to enter each person's fully loaded cost. `)+
-    `A month's cost = the person's <b>monthly</b> rate if set, else <b>annual ÷ 12</b>, else <b>bi-weekly × 26 ÷ 12</b>, else <b>hourly × that month's hours</b> (actual hours for closed months, forecast onward). `+
+    `Costs are <b>effective-dated</b>: each month uses the cost revision in force that month (the latest effective date at or before it), so a raise entered from Jan 2027 leaves 2026 months on the historical cost. `+
+    `A month's cost = that revision's <b>monthly</b> rate if set, else <b>annual ÷ 12</b>, else <b>bi-weekly × 26 ÷ 12</b>, else <b>hourly × that month's hours</b> (actual hours for closed months, forecast onward). `+
     `Costs are <b>prorated to the Odoo employment window</b>: nothing before the hire date or after the offboarding date, and the start/end months carry only the employed fraction. Revenue: closed months are actual billable revenue from Odoo; from the current month it is forecast hours × bill rate. `+
     `<b>TBA role pools</b> are included for the practice view: enter each pool's <b>projected cost</b> (salary or hourly) on the Resource costs sheet and margins carry the expected cost of the planned hire; a pool without a card shows revenue only, flattering the team total until it is costed or filled.`+
     `</span></div>`;
@@ -2779,7 +2796,7 @@ function pmPersonMonth(pid,projid,m){
   // Odoo's timesheet revenue is deliberately 0 on milestone lines.
   const rev = isMsProj(projid) ? h*msRate(projid,m.key)
     : isPastMi(m.mi) ? (ACT_REV.get(`${pid}|${projid}|${m.key}`)||0) : h*rateAt(pid,projid,m.key);
-  const r=costRateOf(pid), hc = r&&r.hourly!=null ? r.hourly : null;
+  const r=costRateAt(pid,m.key), hc = r&&r.hourly!=null ? r.hourly : null;
   return { rev, cost: hc!=null? h*hc : 0, h, missing: hc==null };
 }
 function renderProjMargin(){
@@ -3120,69 +3137,110 @@ function exportChangesCSV(){
   toast("Change log exported");
 }
 
-/* Resource cost form: one row per employee/contractor with bi-weekly, monthly
-   and hourly cost inputs. Each edit saves that person's card immediately.
+/* Resource cost form: each employee/contractor (and TBA pool) nests its cost
+   REVISIONS by effective date — a raise is "+ New cost" with the date it takes
+   effect, and the old card stays as history. Each edit saves that revision
+   immediately; clearing every field of a revision deletes just that revision.
    Visible and editable only for the costing role (server-enforced too). */
 function openCostRates(){
   const typeRank=p=>p.type==="contractor"?1:0;
   const ppl=allPeople().filter(p=>p.type!=="tbh").sort((a,b)=>typeRank(a)-typeRank(b)||a.name.localeCompare(b.name));
   const pools=state.tbh.slice().sort((a,b)=>a.name.localeCompare(b.name));
   const cur=new Date().toISOString().slice(0,7);
-  const eff=(pid)=>{ const c=personMonthCost(pid,cur); const r=costRateOf(pid);
+  const eff=(pid)=>{ const c=personMonthCost(pid,cur); const r=costRateAt(pid,cur);
     return c? `${money(c)}${r&&r.hourly!=null&&r.monthly==null&&r.annual==null&&r.biweekly==null?" this mo.":"/mo"}` : "—"; };
-  const inp=(pid,f,v)=>`<input type="number" min="0" step="0.01" value="${v??""}" data-cr="${pid}|${f}" style="width:92px;padding:4px 7px;text-align:right">`;
-  const mkRow=(p,badge,sub)=>{ const r=costRateOf(p.id)||{};
-    return `<tr><td style="padding:5px 8px"><b>${esc(p.name)}</b>${badge}<div class="muted" style="font-size:11px">${sub}</div></td>`+
-      `<td style="padding:5px 8px;text-align:right">${inp(p.id,"annual",r.annual)}</td>`+
-      `<td style="padding:5px 8px;text-align:right">${inp(p.id,"biweekly",r.biweekly)}</td>`+
-      `<td style="padding:5px 8px;text-align:right">${inp(p.id,"monthly",r.monthly)}</td>`+
-      `<td style="padding:5px 8px;text-align:right">${inp(p.id,"hourly",r.hourly)}</td>`+
-      `<td style="padding:5px 8px;text-align:right" class="muted" data-creff="${p.id}">${eff(p.id)}</td></tr>`;
+  const rvMo=(r)=> r.monthly!=null? money(r.monthly)+"/mo" : r.annual!=null? money(r.annual/12)+"/mo"
+    : r.biweekly!=null? money(r.biweekly*26/12)+"/mo" : r.hourly!=null? "$"+fmt(r.hourly)+"/hr" : "—";
+  const inp=(pid,f,v,effd)=>`<input type="number" min="0" step="0.01" value="${v??""}" data-cr="${esc(pid)}|${f}|${effd}" style="width:92px;padding:4px 7px;text-align:right">`;
+  const revRow=(pid,r,first)=>`<tr data-crrow="${esc(pid)}|${r.effective}">`+
+    `<td style="padding:3px 8px 3px 22px;white-space:nowrap" class="muted">effective <b style="color:var(--text)">${r.effective}</b>${first?" <span class='muted' style='font-size:10.5px'>· baseline</span>":""}</td>`+
+    `<td style="padding:3px 8px;text-align:right">${inp(pid,"annual",r.annual,r.effective)}</td>`+
+    `<td style="padding:3px 8px;text-align:right">${inp(pid,"biweekly",r.biweekly,r.effective)}</td>`+
+    `<td style="padding:3px 8px;text-align:right">${inp(pid,"monthly",r.monthly,r.effective)}</td>`+
+    `<td style="padding:3px 8px;text-align:right">${inp(pid,"hourly",r.hourly,r.effective)}</td>`+
+    `<td style="padding:3px 8px;text-align:right" class="muted">${rvMo(r)}</td></tr>`;
+  const newRow=(pid)=>`<tr data-crnew="${esc(pid)}">`+
+    `<td style="padding:3px 8px 3px 22px;white-space:nowrap" class="muted">effective <input type="date" value="${new Date().toISOString().slice(0,10)}" data-crdate="${esc(pid)}" style="padding:3px 6px"></td>`+
+    `<td style="padding:3px 8px;text-align:right">${inp(pid,"annual","","new")}</td>`+
+    `<td style="padding:3px 8px;text-align:right">${inp(pid,"biweekly","","new")}</td>`+
+    `<td style="padding:3px 8px;text-align:right">${inp(pid,"monthly","","new")}</td>`+
+    `<td style="padding:3px 8px;text-align:right">${inp(pid,"hourly","","new")}</td>`+
+    `<td style="padding:3px 8px;text-align:right" class="muted">new</td></tr>`;
+  const mkRows=(p,badge,sub)=>{
+    const revs=costRevsOf(p.id);
+    let h=`<tr><td colspan="5" style="padding:7px 8px 2px"><b>${esc(p.name)}</b>${badge} <span class="muted" style="font-size:11px">${sub}</span> `+
+      `<button class="btn" style="padding:1px 8px;font-size:11px;margin-left:6px" data-cradd="${esc(String(p.id))}" title="Add a cost revision from a new effective date — the current card stays as history.">+ New cost</button></td>`+
+      `<td style="padding:7px 8px 2px;text-align:right" class="muted" data-creff="${esc(String(p.id))}">${eff(p.id)}</td></tr>`;
+    h+=revs.map((r,i)=>revRow(String(p.id),r,i===0&&revs.length>1)).join("");
+    if(!revs.length) h+=newRow(String(p.id));   // nothing yet: offer the first card straight away
+    return h;
   };
-  let rows=ppl.map(p=>mkRow(p, p.type==="contractor"?" <span class='badge contractor'>Con</span>":"", esc(p.role||"—"))).join("");
+  let rows=ppl.map(p=>mkRows(p, p.type==="contractor"?" <span class='badge contractor'>Con</span>":"", esc(p.role||"—"))).join("");
   if(pools.length){
     rows+=`<tr><td colspan="6" style="padding:9px 8px 4px;font-weight:700;border-top:2px solid var(--line-strong)">To be assigned — projected cost of unfilled seats`+
       `<div class="muted" style="font-weight:400;font-size:11px">Enter the expected salary (auto-derives the loaded rates) or just an hourly cost. Margins use it until the seat is filled and the forecast shifts to the hire.</div></td></tr>`;
-    rows+=pools.map(t=>mkRow(t," <span class='badge tbh'>TBA</span>",esc(t.role||"—")+" · "+(t.shore==="offshore"?"Offshore":"Onshore"))).join("");
+    rows+=pools.map(t=>mkRows(t," <span class='badge tbh'>TBA</span>",esc(t.role||"—")+" · "+(t.shore==="offshore"?"Offshore":"Onshore"))).join("");
   }
+  const bd=document.getElementById("crBackdrop");
+  const keepScroll=bd? (document.querySelector("#crBackdrop .modal-bd")||{}).scrollTop : 0;
   document.getElementById("modalRoot").innerHTML=
-    `<div class="backdrop" id="crBackdrop"><div class="modal" style="width:min(860px,100%)">`+
+    `<div class="backdrop" id="crBackdrop"><div class="modal" style="width:min(920px,100%)">`+
     `<div class="modal-hd"><h2>Resource costs</h2>`+
-    `<p>Fully loaded cost per person. Entering an <b>annual salary</b> auto-fills the loaded rates: bi-weekly = salary ÷ 27 × 1.22, monthly = salary ÷ 12 × 1.22, hourly = salary ÷ 2040 × 1.22 (each editable afterwards). `+
-    `Hourly-only people: just fill Hourly. A month's cost uses <b>monthly</b> first, else annual ÷ 12, else bi-weekly × 26 ÷ 12, else hourly × that month's hours. Each change saves immediately; clear every field to remove a person's cost.</p></div>`+
+    `<p>Fully loaded cost per person, as dated revisions: a month uses the card in force that month (the latest <b>effective date</b> at or before it), so updating a cost from, say, Jan&nbsp;1&nbsp;2027 keeps 2026 history intact — use <b>+&nbsp;New cost</b> rather than overtyping the old card. Entering an <b>annual salary</b> auto-fills the loaded rates: bi-weekly = salary ÷ 27 × 1.22, monthly = salary ÷ 12 × 1.22, hourly = salary ÷ 2040 × 1.22 (each editable afterwards); hourly-only people just fill Hourly. A month's cost uses <b>monthly</b> first, else annual ÷ 12, else bi-weekly × 26 ÷ 12, else hourly × that month's hours. Each change saves immediately; clear every field of a revision to remove it.</p></div>`+
     `<div class="modal-bd" style="max-height:min(56vh,540px);overflow:auto">`+
-    `<table class="maptbl"><thead><tr><th style="text-align:left;padding:5px 8px">Person</th>`+
+    `<table class="maptbl"><thead><tr><th style="text-align:left;padding:5px 8px">Person · effective date</th>`+
     `<th style="text-align:right;padding:5px 8px">Annual $</th>`+
     `<th style="text-align:right;padding:5px 8px">Bi-weekly $</th><th style="text-align:right;padding:5px 8px">Monthly $</th>`+
-    `<th style="text-align:right;padding:5px 8px">Hourly $</th><th style="text-align:right;padding:5px 8px">Effective</th></tr></thead>`+
+    `<th style="text-align:right;padding:5px 8px">Hourly $</th><th style="text-align:right;padding:5px 8px">≈ cost</th></tr></thead>`+
     `<tbody>${rows}</tbody></table></div>`+
-    `<div class="modal-ft"><span class="muted" style="font-size:11.5px">Only the costing role can see or edit this data.</span>`+
+    `<div class="modal-ft"><span class="muted" style="font-size:11.5px">Only the costing role can see or edit this data. The ≈ cost column is each revision's derived monthly cost; the header shows this month's.</span>`+
     `<button class="btn primary" id="crDone">Done</button></div>`+
     `</div></div>`;
+  if(keepScroll){ const b=document.querySelector("#crBackdrop .modal-bd"); if(b) b.scrollTop=keepScroll; }
   const close=()=>{ document.getElementById("modalRoot").innerHTML=""; renderCosting(); };
   document.getElementById("crDone").addEventListener("click",close);
-  document.getElementById("crBackdrop").addEventListener("click",e=>{ if(e.target.id==="crBackdrop") close(); });
+  document.getElementById("crBackdrop").addEventListener("click",e=>{
+    if(e.target.id==="crBackdrop"){ close(); return; }
+    const add=e.target.closest("[data-cradd]");
+    if(add){ const pid=add.dataset.cradd;
+      if(document.querySelector(`[data-crnew="${CSS.escape(pid)}"]`)) return;   // one pending row at a time
+      const anchor=[...document.querySelectorAll(`[data-crrow^="${CSS.escape(pid)}|"]`)].pop()||add.closest("tr");
+      anchor.insertAdjacentHTML("afterend",newRow(pid));
+    }
+  });
   document.getElementById("crBackdrop").addEventListener("change",async e=>{
     const el=e.target; if(el.dataset.cr===undefined) return;
-    const [pid,fld]=el.dataset.cr.split("|");
+    const parts=el.dataset.cr.split("|"), effTag=parts.pop(), fld=parts.pop(), pid=parts.join("|");
+    const row=el.closest("tr");
+    const effective= effTag==="new" ? ((row.querySelector("[data-crdate]")||{}).value||"") : effTag;
+    if(!effective){ toast("Pick the effective date first"); return; }
     // Entering an annual salary derives the fully loaded rates automatically:
     // bi-weekly = salary ÷ 27, monthly = salary ÷ 12, hourly = salary ÷ 2040,
     // each × 1.22 (employer taxes + benefits load). Editable afterwards.
+    const q=f=>row.querySelector(`[data-cr="${CSS.escape(pid)}|${f}|${CSS.escape(effTag)}"]`);
     if(fld==="annual" && el.value!=="" && Number(el.value)>0){
       const a=Number(el.value), r2=n=>Math.round(n*100)/100;
-      const set=(f,v)=>{ const i=document.querySelector(`[data-cr="${pid}|${f}"]`); if(i) i.value=v; };
+      const set=(f,v)=>{ const i=q(f); if(i) i.value=v; };
       set("biweekly",r2(a/27*1.22)); set("monthly",r2(a/12*1.22)); set("hourly",r2(a/2040*1.22));
     }
-    const val=f=>{ const i=document.querySelector(`[data-cr="${pid}|${f}"]`); const v=i&&i.value!==""?Number(i.value):null;
+    const val=f=>{ const i=q(f); const v=i&&i.value!==""?Number(i.value):null;
       return v!=null&&Number.isFinite(v)&&v>=0? v : null; };
-    const card={ annual:val("annual"), biweekly:val("biweekly"), monthly:val("monthly"), hourly:val("hourly") };
+    const card={ effective, annual:val("annual"), biweekly:val("biweekly"), monthly:val("monthly"), hourly:val("hourly") };
     if(String(pid).startsWith("tbh-")) card.tbhKey=String(pid).slice(4); else card.employeeId=Number(pid);
+    const cleared= card.annual==null&&card.biweekly==null&&card.monthly==null&&card.hourly==null;
+    if(cleared && effTag==="new") return;   // empty pending row: nothing to save yet
     try{
       await api("PUT","/api/cost/rate",card);
-      if(card.annual==null&&card.biweekly==null&&card.monthly==null&&card.hourly==null) COST.rates.delete(String(pid));
-      else COST.rates.set(String(pid),{...card});
-      const effc=document.querySelector(`[data-creff="${pid}"]`); if(effc) effc.textContent=eff(pid);
-      status("Saved");
+      // Mirror into the cache: replace/insert/delete this revision, keep order.
+      const entry=COST.rates.get(String(pid))||{revs:[]};
+      entry.revs=entry.revs.filter(r=>r.effective!==effective);
+      if(!cleared) entry.revs.push({effective,annual:card.annual,biweekly:card.biweekly,monthly:card.monthly,hourly:card.hourly,updatedBy:ME&&ME.upn});
+      entry.revs.sort((a,b)=>a.effective<b.effective?-1:a.effective>b.effective?1:0);
+      if(entry.revs.length) COST.rates.set(String(pid),entry); else COST.rates.delete(String(pid));
+      status(cleared?"Revision removed":"Saved");
+      if(effTag==="new"||cleared) openCostRates();   // rebuild so the row becomes (or stops being) a dated revision
+      else{ const effc=document.querySelector(`[data-creff="${CSS.escape(String(pid))}"]`); if(effc) effc.textContent=eff(pid);
+        const mo=row.querySelector("td:last-child"); if(mo) mo.textContent=rvMo(card); }
     }catch(err){ toast("Cost not saved: "+err.message); }
   });
 }
@@ -3254,7 +3312,12 @@ document.getElementById("viewRoot").addEventListener("change",e=>{
     const cost= ca>0? {annual:ca,biweekly:r2(ca/27*1.22),monthly:r2(ca/12*1.22),hourly:ch>0?r2(ch):r2(ca/2040*1.22)} : {hourly:r2(ch)};
     api("PUT","/api/tbh",{tbhKey:key,name:t.name,role:t.role,dept:t.dept,shore:t.shore,start:t.start,cap:t.cap,cost})
       .then(()=>{ if(TBHCOST) TBHCOST.set(key,{annual:cost.annual??null,hourly:cost.hourly??null});
-        if(COST.rates) COST.rates.set("tbh-"+key,{tbhKey:key,...cost});
+        if(COST.rates){ // mirror the server: the pool's LATEST revision is replaced
+          const full={annual:cost.annual??null,biweekly:cost.biweekly??null,monthly:cost.monthly??null,hourly:cost.hourly??null};
+          const e=COST.rates.get("tbh-"+key);
+          if(e&&e.revs.length) e.revs[e.revs.length-1]={...e.revs[e.revs.length-1],...full};
+          else COST.rates.set("tbh-"+key,{revs:[{tbhKey:key,effective:new Date().toISOString().slice(0,10),...full}]});
+        }
         const hi=document.querySelector(`[data-tbacost="${tid}|hourly"]`);
         if(hi && !(ch>0) && cost.hourly) hi.value=cost.hourly;   // show the salary-derived hourly
         status("Saved"); })

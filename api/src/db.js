@@ -16,6 +16,19 @@ const path = require("path");
 
 const nowIso = () => new Date().toISOString().replace("T", " ").slice(0, 19);
 
+/* Legacy single-card cost tables -> cost_card baseline revisions (2026-01-01).
+   Idempotent per resource; identical statements live in schema.postgres.sql. */
+const COST_CARD_MIGRATION = [
+  `INSERT INTO cost_card (resource_key, effective, annual, biweekly, monthly, hourly, updated_by, updated_at)
+   SELECT 'emp:' || r.employee_id, '2026-01-01', r.annual, r.biweekly, r.monthly, r.hourly, r.updated_by, r.updated_at
+   FROM cost_rate r
+   WHERE NOT EXISTS (SELECT 1 FROM cost_card c WHERE c.resource_key = 'emp:' || r.employee_id)`,
+  `INSERT INTO cost_card (resource_key, effective, annual, biweekly, monthly, hourly, updated_by, updated_at)
+   SELECT 'tbh:' || r.tbh_key, '2026-01-01', r.annual, r.biweekly, r.monthly, r.hourly, r.updated_by, r.updated_at
+   FROM cost_rate_tbh r
+   WHERE NOT EXISTS (SELECT 1 FROM cost_card c WHERE c.resource_key = 'tbh:' || r.tbh_key)`,
+];
+
 /* ------------------------------------------------------------------ sqlite -- */
 function sqliteDriver(file) {
   const { DatabaseSync } = require("node:sqlite");
@@ -44,6 +57,12 @@ function sqliteDriver(file) {
     "ALTER TABLE ref_opportunity ADD COLUMN tags TEXT NOT NULL DEFAULT ''",
     "ALTER TABLE ref_milestone ADD COLUMN deadline TEXT",
   ]) { try { db.exec(sql); } catch { /* column already exists */ } }
+  // One-time data migration (mirrors the INSERTs in schema.postgres.sql): the
+  // retired single-card cost tables become the 2026-01-01 baseline revision in
+  // cost_card. Per-resource guard — a resource that already has any revision
+  // is left alone, so in-app deletes are never undone. Runs AFTER the ALTERs
+  // above because old files gain cost_rate.annual only there.
+  for (const sql of COST_CARD_MIGRATION) db.exec(sql);
   return {
     kind: "sqlite",
     all: (sql, params = []) => db.prepare(sql).all(...params),
@@ -115,4 +134,4 @@ async function audit(db, actor, entity, key, action, oldV, newV) {
   );
 }
 
-module.exports = { open, nowIso, audit };
+module.exports = { open, nowIso, audit, COST_CARD_MIGRATION };
