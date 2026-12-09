@@ -640,7 +640,7 @@ function projRank(p){ return p.src==="CRM" ? 1 : 0; }                       // P
 function projLabel(p){ return (p.src==="CRM" ? "CRM - " : "PRJ - ") + p.name; }
 /* Badge for a closed CRM opp whose forecast could not be matched to a project yet.
    The forecast stays put and re-matches on the next Odoo sync. */
-function npBadge(p){ return p && p.needsProject ? ` <span class="badge np" title="This opportunity has closed in Odoo. Its forecast stays here until an editor maps it to the right delivery project (or clears it, if the deal was lost) — nothing moves automatically.">needs project</span>` : ""; }
+function npBadge(p){ return p && p.needsProject ? ` <span class="badge np" title="This opportunity has closed in Odoo (won, or in a way the sync couldn't call). Its forecast stays here until an editor maps it to the right delivery project — nothing moves automatically. The Mismatches tab lists every opportunity waiting like this. (Lost deals never show this badge: the sync removes their forecast.)">needs project</span>` : ""; }
 function msBadge(p){ return p && p.billingType==="milestone" ? ` <span class="badge ms" title="Fixed-fee milestone billing — revenue comes from the milestone schedule, not hours × rate. Hours are still allocated for staffing and utilization.">Milestone</span>` : ""; }
 
 /* ---- CRM window cross-check: does the planner forecast agree with the CRM's
@@ -2473,7 +2473,31 @@ function renderTargets(){
 /* ==================== CRM MISMATCHES (forecast vs CRM window) ==================== */
 function renderCrmCheck(){
   const q=(F.search||"").toLowerCase();
+  // ---- closed opportunities still awaiting their manual move to a project.
+  //      The sync clears LOST deals itself; everything listed here closed as
+  //      won (or ambiguously) and its forecast sits parked until mapped.
+  const awaiting=CRM_PROJECTS.filter(p=>p.needsProject)
+    .filter(p=> !q || p.name.toLowerCase().includes(q) || (p.client||"").toLowerCase().includes(q))
+    .map(p=>{ let h=0,d=0,open=0; MONTHS.forEach(m=>{ const x=projMonthTotal(p.id,m.key); h+=x; d+=projMonthDollars(p.id,m.key); if(!isPastMi(m.mi)) open+=x; });
+      return {p,h,d,open}; })
+    .sort((a,b)=>b.h-a.h||a.p.name.localeCompare(b.p.name));
+  const mapOpts=PROJECTS.slice().sort((a,b)=>a.name.localeCompare(b.name))
+    .map(p=>`<option value="${p.id}">${esc(p.name)}${p.client&&p.client!=="Internal"?" · "+esc(p.client):""}</option>`).join("");
+  const awBody=awaiting.map(({p,h,d,open})=>{ const oppId=String(p.id).replace(/^crm-/,"");
+    return `<tr>`+
+    `<td class="lbl"><span class="badge crm">CRM</span> ${esc(p.name)}<div class="muted" style="font-size:11px">${esc(p.client||"—")}${p.stage?" · "+esc(p.stage):""}</div></td>`+
+    `<td style="text-align:left"><span class="badge np">closed · not moved to a project</span></td>`+
+    `<td class="mcelln">${open?fmt0(open):"—"}</td>`+
+    `<td class="mcelln col-tot">${isD()?money(d):fmt0(h)}</td>`+
+    `<td style="text-align:left;white-space:nowrap">${canEdit()?
+      `<select data-mapsel="${esc(oppId)}" style="max-width:260px"><option value="">Choose a project…</option>${mapOpts}</select> `+
+      `<button class="btn primary" data-mapopp="${esc(oppId)}" style="font-size:11.5px;padding:4px 10px">Map &amp; move</button>`
+      :`<span class="muted" style="font-size:11.5px">an editor maps it on either Allocate tab</span>`}</td>`+
+  `</tr>`; }).join("");
+  // A closed opp has no meaningful CRM window any more — keep it out of the
+  // window checks below; its row above is the actionable one.
   const rows=CRM_PROJECTS
+    .filter(pr=>!pr.needsProject)
     .map(pr=>({pr,m:crmMismatch(pr)}))
     .filter(x=>x.m)
     .filter(x=> !q || x.pr.name.toLowerCase().includes(q) || (x.pr.client||"").toLowerCase().includes(q))
@@ -2532,7 +2556,14 @@ function renderCrmCheck(){
 
   document.getElementById("viewRoot").innerHTML=
     `<div class="panel"><div class="panel-hd"><h2>Mismatches</h2>`+
-    `<span class="hint">CRM window checks (forecast vs opportunity start/length, missing forecasts) · forecast line items with no bill rate${ME&&ME.canCost?" · people without a cost card":""}</span></div>`+
+    `<span class="hint">closed opportunities awaiting their move to a project · CRM window checks (forecast vs opportunity start/length, missing forecasts) · forecast line items with no bill rate${ME&&ME.canCost?" · people without a cost card":""}</span></div>`+
+    sec("Closed opportunities · not yet moved to a project",awaiting.length)+
+    (awaiting.length?
+      `<div class="scroll"><table class="pivot"><thead><tr><th class="lbl">Opportunity</th><th style="text-align:left">Flag</th>`+
+      `<th>Open-month hrs</th><th class="col-tot">${isD()?"Forecast $":"Forecast hrs"}</th><th style="text-align:left">Move forecast to…</th></tr></thead>`+
+      `<tbody>${awBody}</tbody></table></div>`+
+      `<div class="legend"><span>These deals closed in Odoo (won, or closed in a way the sync couldn't call) while still carrying forecast. Nothing moves automatically: pick the delivery project and map it — hours, bill rates and proposed-hire notes all move, past months included. Lost deals don't appear here; the sync removes their forecast itself.</span></div>`
+      :`<div class="muted" style="padding:6px 16px 14px;font-size:12.5px">None — every closed opportunity's forecast has been moved to its delivery project (lost deals are cleared by the sync automatically).</div>`)+
     sec("CRM window checks",rows.length)+
     (rows.length?
       `<div class="scroll"><table class="pivot"><thead><tr><th class="lbl">Opportunity</th><th style="text-align:left">Flags</th>`+

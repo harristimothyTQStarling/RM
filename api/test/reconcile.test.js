@@ -1,10 +1,12 @@
 "use strict";
 /**
  * Closed-CRM reconciliation: forecast parked on an opportunity that has closed in
- * Odoo is NEVER moved by the sync — it is flagged needs_project and waits for an
- * editor to map it to the delivery project by hand (mapOpportunityToProject).
- * Automatic migration was removed deliberately: "closed" covers lost and archived
- * deals too, and a name-based match can pick the wrong same-client project.
+ * Odoo is NEVER moved by the sync. A confidently LOST deal (stage Lost, or
+ * archived with probability 0 and not won) has its forecast removed entirely —
+ * it never becomes work. Everything else is flagged needs_project and waits for
+ * an editor to map it to the delivery project by hand (mapOpportunityToProject).
+ * Automatic migration was removed deliberately: a name-based match can pick the
+ * wrong same-client project.
  */
 const test = require("node:test");
 const assert = require("node:assert");
@@ -25,6 +27,7 @@ const allocOf = (db, targetKey) =>
 
 // Fake Odoo whose search_read honours the [["id","in",[…]]] domain on crm.lead,
 // returning archived (closed) opportunities the normal readOpportunities() skips.
+// probability defaults to 100 so only an explicit 0 can read as "mark as lost".
 function fakeOdoo(closed) {
   return {
     searchRead: async (model, domain = []) => {
@@ -33,7 +36,9 @@ function fakeOdoo(closed) {
       return idIn.filter((id) => closed[id]).map((id) => ({
         id: Number(id), name: closed[id].name,
         partner_id: closed[id].client ? [1, closed[id].client] : false,
-        stage_id: [9, closed[id].stage || "Won"], active: false,
+        stage_id: [9, closed[id].stage || "Won"],
+        active: closed[id].active !== undefined ? closed[id].active : false,
+        probability: closed[id].probability !== undefined ? closed[id].probability : 100,
       }));
     },
   };
@@ -50,7 +55,7 @@ test("a closed opp is only FLAGGED — forecast never moves on sync, even with a
   const odoo = fakeOdoo({ 222: { name: "Advocate Health Implementation", client: "Advocate Health" } });
   const r = await reconcileClosedCrm(db, odoo, new Set());   // 222 not open => closed
 
-  assert.deepEqual(r, { flagged: 1, closed: 1 });
+  assert.deepEqual(r, { flagged: 1, lost: 0, closed: 1 });
   assert.equal(allocOf(db, "prj:119").length, 0, "nothing moved onto the project");
   assert.deepEqual(allocOf(db, "crm:222").map((x) => [x.m, x.hours]), [["2026-08", 100], ["2026-09", 120]],
     "forecast stays parked on the opp");
@@ -58,21 +63,51 @@ test("a closed opp is only FLAGGED — forecast never moves on sync, even with a
   assert.deepEqual(row, { stage: "Won", active: 1, needs_project: 1 }, "flagged for manual mapping");
 });
 
-test("lost deals are flagged the same way — never merged onto a real project", async () => {
+test("a LOST deal's forecast is removed entirely — CRM key only, satellites included", async () => {
   const db = open({ driver: "sqlite", file: ":memory:" });
-  seedAlloc(db, "emp:110", "crm:223", "2026-08", 80);
+  seedAlloc(db, "emp:110", "crm:223", "2026-08", 80);     // past and future months both go
+  seedAlloc(db, "emp:110", "crm:223", "2099-01", 40);
+  seedAlloc(db, "emp:110", "prj:119", "2026-08", 10);     // real project forecast is untouched
+  db.run("INSERT INTO bill_rate (scenario,resource_key,target_key,rate,updated_by,updated_at,version) VALUES ('baseline','emp:110','crm:223',170,'x','2026-01-01 00:00:00',1)");
+  db.run("INSERT INTO proposed_hire (scenario,resource_key,target_key,name,updated_by,updated_at) VALUES ('baseline','emp:110','crm:223','Jane Candidate','x','2026-01-01 00:00:00')");
 
   const odoo = fakeOdoo({ 223: { name: "Mystery Deal", client: "Nobody Inc", stage: "Lost" } });
   const r = await reconcileClosedCrm(db, odoo, new Set());
 
-  assert.deepEqual(r, { flagged: 1, closed: 1 });
-  assert.equal(allocOf(db, "crm:223").length, 1, "forecast stays put");
-  const row = db.get("SELECT name, stage, active, needs_project FROM ref_opportunity WHERE id=223");
-  assert.deepEqual(row, { name: "Mystery Deal", stage: "Lost", active: 1, needs_project: 1 });
-
+  assert.deepEqual(r, { flagged: 0, lost: 1, closed: 1 });
+  assert.equal(allocOf(db, "crm:223").length, 0, "forecast gone");
+  assert.deepEqual(allocOf(db, "prj:119").map((x) => x.hours), [10], "project forecast untouched");
+  assert.equal(db.all("SELECT 1 FROM bill_rate WHERE target_key='crm:223'").length, 0);
+  assert.equal(db.all("SELECT 1 FROM proposed_hire WHERE target_key='crm:223'").length, 0);
+  const row = db.get("SELECT active, needs_project FROM ref_opportunity WHERE id=223");
+  assert.deepEqual(row, { active: 0, needs_project: 0 }, "retired, not flagged");
   const ref = await getReference(db);
-  const opp = ref.opportunities.find((o) => o.id === 223);
-  assert.equal(opp.needsProject, true, "the flag reaches the UI via getReference");
+  assert.equal(ref.opportunities.find((o) => o.id === 223), undefined, "gone from the UI");
+  const dels = db.all("SELECT 1 FROM audit_log WHERE entity='allocation' AND action='delete' AND actor='system@odoo-sync'");
+  assert.equal(dels.length, 2, "every removed forecast row is audited");
+  assert.equal(db.all("SELECT 1 FROM audit_log WHERE entity='opportunity' AND action='lost-cleared'").length, 1);
+});
+
+test("Odoo's mark-as-lost shape (archived, probability 0, stage unchanged) also clears", async () => {
+  const db = open({ driver: "sqlite", file: ":memory:" });
+  seedAlloc(db, "emp:110", "crm:224", "2026-08", 60);
+  const odoo = fakeOdoo({ 224: { name: "Died In Propose", client: "Acme", stage: "Propose", active: false, probability: 0 } });
+  const r = await reconcileClosedCrm(db, odoo, new Set());
+  assert.deepEqual(r, { flagged: 0, lost: 1, closed: 1 });
+  assert.equal(allocOf(db, "crm:224").length, 0);
+});
+
+test("ambiguous closes are flagged, never cleared: archived with probability left, or Odoo unreachable", async () => {
+  const db = open({ driver: "sqlite", file: ":memory:" });
+  seedAlloc(db, "emp:110", "crm:225", "2026-08", 50);     // archived but probability 50
+  seedAlloc(db, "emp:110", "crm:226", "2026-08", 30);     // not in Odoo's answer at all
+  const odoo = fakeOdoo({ 225: { name: "Half Dead", client: "Acme", stage: "Negotiate", active: false, probability: 50 } });
+  const r = await reconcileClosedCrm(db, odoo, new Set());
+  assert.deepEqual(r, { flagged: 2, lost: 0, closed: 2 });
+  assert.equal(allocOf(db, "crm:225").length, 1, "forecast kept");
+  assert.equal(allocOf(db, "crm:226").length, 1, "forecast kept on the unfetchable opp");
+  assert.equal(db.get("SELECT needs_project FROM ref_opportunity WHERE id=225").needs_project, 1);
+  assert.equal(db.get("SELECT needs_project FROM ref_opportunity WHERE id=226").needs_project, 1);
 });
 
 test("a flagged opp stays flagged across syncs until an editor maps it", async () => {
@@ -113,7 +148,7 @@ test("an opp that is still OPEN is left untouched", async () => {
   const odoo = fakeOdoo({});   // never consulted
 
   const r = await reconcileClosedCrm(db, odoo, new Set([222]));   // 222 in the open set
-  assert.deepEqual(r, { flagged: 0, closed: 0 });
+  assert.deepEqual(r, { flagged: 0, lost: 0, closed: 0 });
   assert.equal(allocOf(db, "crm:222").length, 1);
 });
 

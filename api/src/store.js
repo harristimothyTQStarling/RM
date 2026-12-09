@@ -429,6 +429,37 @@ async function mapOpportunityToProject(db, user, oppId, projectId) {
   return { ...out, from: `crm:${oppId}`, to: `prj:${projectId}` };
 }
 
+/**
+ * A LOST deal never becomes work: remove its forecast from the plan entirely.
+ * CRM target only — delivery projects are never touched by the sync. Deletes the
+ * opp's allocations across every scenario and month plus the pair-keyed
+ * satellites (bill rates, proposed-hire notes, billing override), audits each
+ * allocation row, and retires the opportunity so it leaves the UI. Called by the
+ * sync only when a close is confidently lost (stage "Lost", or archived with
+ * probability 0 and not won); ambiguous closes stay flagged for a human.
+ */
+async function clearLostOpportunity(db, user, oppId, opp = {}) {
+  const key = `crm:${oppId}`;
+  return db.tx(async () => {
+    const rows = await db.all("SELECT id, scenario, resource_key, month, hours FROM allocation WHERE target_key = ?", [key]);
+    for (const r of rows) {
+      await db.run("DELETE FROM allocation WHERE id = ?", [r.id]);
+      await audit(db, user.upn, "allocation", `${r.scenario}|${r.resource_key}|${key}|${String(r.month).slice(0, 7)}`, "delete", r.hours, null);
+    }
+    await db.run("DELETE FROM bill_rate WHERE target_key = ?", [key]);
+    await db.run("DELETE FROM proposed_hire WHERE target_key = ?", [key]);
+    await db.run("DELETE FROM billing_override WHERE target_key = ?", [key]);
+    // Retire the opp; keep an existing row's name (the Changes view labels
+    // removed forecast from this inactive row).
+    await db.run(
+      `INSERT INTO ref_opportunity (id, name, client, stage, active, needs_project) VALUES (?,?,?,?,0,0)
+       ON CONFLICT (id) DO UPDATE SET stage=excluded.stage, active=0, needs_project=0`,
+      [oppId, opp.name || `Opportunity #${oppId}`, opp.client || "", opp.stage || "Lost"]);
+    await audit(db, user.upn, "opportunity", key, "lost-cleared", `${rows.length} forecast rows`, null);
+    return { cleared: rows.length };
+  });
+}
+
 /* ---------------------------------------------------------------- capacity -- */
 async function putCapacity(db, user, c) {
   const scenario = c.scenario || "baseline";
@@ -1031,4 +1062,4 @@ async function getChanges(db, from, to) {
       oldValue: e.old_value == null ? null : String(e.old_value), newValue: e.new_value == null ? null : String(e.new_value) })) };
 }
 
-module.exports = { getPlan, getReference, putAllocation, putAllocations, reassignAllocations, clearDepartedForecast, mapOpportunityToProject, putCapacity, putRate, putTbh, deleteTbh, shiftTbhForecast, moveTbaTarget, transferHours, normalizeTbaPools, roleSlug, tbaName, normShore, putImportMap, putProposedHire, putBillingType, putTarget, takeSnapshot, getChanges, Conflict, PastMonth, monthKey, currentMonthStart };
+module.exports = { getPlan, getReference, putAllocation, putAllocations, reassignAllocations, clearDepartedForecast, clearLostOpportunity, mapOpportunityToProject, putCapacity, putRate, putTbh, deleteTbh, shiftTbhForecast, moveTbaTarget, transferHours, normalizeTbaPools, roleSlug, tbaName, normShore, putImportMap, putProposedHire, putBillingType, putTarget, takeSnapshot, getChanges, Conflict, PastMonth, monthKey, currentMonthStart };

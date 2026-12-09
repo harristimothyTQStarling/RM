@@ -21,7 +21,7 @@
  * silently returning blank roles.
  */
 
-const { clearDepartedForecast } = require("./store");
+const { clearDepartedForecast, clearLostOpportunity } = require("./store");
 
 const DEFAULT_TIMEOUT = 20000;
 
@@ -274,12 +274,16 @@ async function readOpportunities(odoo) {
 async function readOppsByIds(odoo, ids) {
   if (!ids.length) return [];
   const rows = await odoo.searchRead("crm.lead", [["id", "in", ids]],
-    ["name", "partner_id", "stage_id", "active"], { context: { active_test: false } });
+    ["name", "partner_id", "stage_id", "active", "probability"], { context: { active_test: false } });
   return rows.map((r) => ({
     id: r.id,
     name: String(r.name || "").replace(/\s+/g, " ").trim(),
     client: m2oName(r.partner_id),
     stage: m2oName(r.stage_id) || "Closed",
+    // Lost detection needs both: Odoo's "mark as lost" archives the lead and
+    // zeroes probability while the STAGE stays wherever the deal died.
+    active: r.active !== false,
+    probability: Number(r.probability) || 0,
   }));
 }
 
@@ -492,24 +496,35 @@ async function replaceAll(db, table, rows, columns) {
 
 /* --------------------------------------------------- closed-CRM reconcile -- */
 /**
- * After the reference cache is refreshed, find forecast that is still parked on a
- * CRM opportunity which has since CLOSED in Odoo and FLAG it (needs_project=1) so
- * an editor maps it to the delivery project by hand. The sync NEVER moves the
- * forecast itself: "closed" covers lost and archived deals as well as won ones,
- * and a name-based auto-match can land a won deal on the wrong same-client
- * project when its real delivery project doesn't exist in Odoo yet — moving
- * hours is a human decision (mapOpportunityToProject, via the needs-project
- * banner in the UI).
+ * After the reference cache is refreshed, deal with forecast that is still parked
+ * on a CRM opportunity which has since CLOSED in Odoo:
+ *
+ *   - confidently LOST  -> the deal never becomes work: its forecast is removed
+ *     from the plan entirely (clearLostOpportunity) and the opp retires. "Lost"
+ *     means the stage is literally Lost, or the lead is archived with
+ *     probability 0 and a non-won stage (Odoo's "mark as lost" archives and
+ *     zeroes probability while the stage stays wherever the deal died).
+ *   - anything else (won, archived oddly, or Odoo unreachable) -> FLAG it
+ *     (needs_project=1) so an editor maps it to the delivery project by hand.
+ *     The sync NEVER moves forecast between targets: a name-based auto-match
+ *     can land a won deal on the wrong same-client project, so moving hours is
+ *     a human decision (mapOpportunityToProject, via the needs-project banner
+ *     and the Mismatches worklist).
  *
  * "Closed" is inferred structurally: a crm target that still has allocations but
  * is no longer in the freshly-synced OPEN opportunity set. Best-effort and
  * idempotent — a failure on one opp doesn't block the others or the sync.
  */
+const oppIsLost = (o) => !!o && (
+  /^lost$/i.test(String(o.stage || "")) ||
+  (o.active === false && !(Number(o.probability) > 0) && !/won/i.test(String(o.stage || "")))
+);
+
 async function reconcileClosedCrm(db, odoo, openOppIds) {
   const rows = await db.all("SELECT DISTINCT target_key FROM allocation WHERE target_key LIKE 'crm:%'");
   const crmIds = rows.map((r) => parseInt(String(r.target_key).slice(4), 10)).filter(Number.isInteger);
   const closedIds = crmIds.filter((id) => !openOppIds.has(id));
-  const result = { flagged: 0, closed: closedIds.length };
+  const result = { flagged: 0, lost: 0, closed: closedIds.length };
   if (!closedIds.length) return result;
 
   let details = [];
@@ -517,8 +532,15 @@ async function reconcileClosedCrm(db, odoo, openOppIds) {
   const byId = new Map(details.map((o) => [o.id, o]));
 
   for (const id of closedIds) {
+    // The fetch-failure placeholder carries no active/probability, so it can
+    // never read as lost — on uncertainty we flag, never delete.
     const opp = byId.get(id) || { id, name: `Closed opportunity #${id}`, client: "", stage: "Closed" };
     try {
+      if (oppIsLost(opp)) {
+        await clearLostOpportunity(db, SYSTEM_USER, id, opp);
+        result.lost++;
+        continue;
+      }
       // Keep the forecast where it is; retain the opp (active=1) so the UI can
       // render it, tagged needs_project. Upsert because replaceAll may have
       // deleted it moments ago (open-opp refresh) or a prior flag may exist.
