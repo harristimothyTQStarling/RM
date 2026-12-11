@@ -2773,7 +2773,7 @@ function renderPnl(){
   const dept=F.dept!=="all"? F.dept : null;
   const deptName=dept==="__none__"? "Unassigned" : dept;
   const head=(bodyHtml)=>`<div class="panel"><div class="panel-hd"><div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap"><h2 style="white-space:nowrap">P&amp;L report${dept?` · ${esc(deptName)}`:""}</h2></div>`+
-    `<span class="hint">revenue = actual billable for closed months, forecast × rates + milestone schedules forward · people cost = fully loaded cost cards (Employee Margin basis, projected TBA included) · practice expenses = Odoo expense reports (approved onward) in the month they were incurred — actuals only, open months show none · pipeline is Odoo-probability-weighted upside, shown above the line but excluded from margin · Operations &amp; Sales comp (people outside the roster) and the G&amp;A and Sales &amp; Marketing opex rows are synced from Odoo accounting through the current month then manual plan forward; other opex categories are entered here · targets come from Revenue vs Target</span></div>${bodyHtml}</div>`;
+    `<span class="hint">revenue = actual billable for closed months, forecast × rates + milestone schedules forward · people cost = fully loaded cost cards (Employee Margin basis, projected TBA included) · practice expenses = Odoo expense reports (approved onward) by the delivery practices only, in the month incurred — Operations, Sales &amp; Marketing and untagged reports land under Operating expenses · actuals only, open months show none · pipeline is Odoo-probability-weighted upside, shown above the line but excluded from margin · Operations &amp; Sales comp (people outside the roster) and the G&amp;A and Sales &amp; Marketing opex rows are synced from Odoo accounting through the current month then manual plan forward; other opex categories are entered here · targets come from Revenue vs Target</span></div>${bodyHtml}</div>`;
   if(COST.err||PNL.err){ root.innerHTML=head(`<div style="padding:18px"><p>⚠ ${esc(COST.err||PNL.err)}</p></div>`); return; }
   if(!COST.rates||!PNL.opex||!PNL.exp){ loadCost(); loadOpex(); root.innerHTML=head(`<div style="padding:18px" class="muted">Loading cost data…</div>`); return; }
 
@@ -2799,10 +2799,16 @@ function renderPnl(){
   const costM=k=>typeCost.employee[k]+typeCost.contractor[k]+typeCost.tbh[k];
   // Odoo employee expenses (approved onward), attributed to the expense's own
   // department. Actuals only — open months show nothing until expenses land.
-  const expIn=d=> !dept? true : dept==="__none__"? !(d&&DEPTS.includes(d)) : d===dept;
-  const expScoped=Object.keys(PNL.exp).filter(expIn)
+  // Only DELIVERY practices count as practice expenses (they hit gross
+  // margin); Operations, Sales & Marketing and untagged reports are overhead
+  // and land under Operating expenses instead.
+  const isPracticeDept=d=>DEPTS.includes(d);
+  const expIn=d=> !dept? true : dept==="__none__"? false : d===dept;
+  const expScoped=Object.keys(PNL.exp).filter(isPracticeDept).filter(expIn)
     .sort((a,b)=>Object.values(PNL.exp[b]).reduce((s,x)=>s+x,0)-Object.values(PNL.exp[a]).reduce((s,x)=>s+x,0));
   const expM=k=>expScoped.reduce((s,d)=>s+((PNL.exp[d]||{})[k]||0),0);
+  const ovhDepts=Object.keys(PNL.exp).filter(d=>!isPracticeDept(d));
+  const ovhExpM=k=>ovhDepts.reduce((s,d)=>s+((PNL.exp[d]||{})[k]||0),0);
   // Hybrid rows: closed + current months come from Odoo accounting (synced,
   // read-only), future months from manual plan entries stored in the opex
   // table under the row's category name.
@@ -2816,8 +2822,11 @@ function renderPnl(){
   const gross=k=>revs[k]-totalCostM(k);
 
   // Company-level opex (hidden when a practice is selected — it has no owner).
+  // Overhead expense reports (Operations / Sales & Marketing / untagged) are
+  // not in the synced G/L groups (those exclude T&E accounts), so they add
+  // here without double counting.
   const opexCats=[...new Set([...OPEX_DEFAULT_CATS, ...Object.keys(PNL.opex), ...PNL.extraCats])].filter(c=>c!==OPS_COMP_CAT);
-  const opexM=k=>opexCats.reduce((s,c)=>s+opexCatVal(c,k),0);
+  const opexM=k=>opexCats.reduce((s,c)=>s+opexCatVal(c,k),0)+ovhExpM(k);
   const oper=k=>gross(k)-opexM(k);
 
   const money0=n=>(n<0?"−$":"$")+Math.abs(Math.round(n)).toLocaleString();
@@ -2881,6 +2890,11 @@ function renderPnl(){
   if(!dept){
     body+=grpRow("Operating expenses · company-level");
     opexCats.forEach(c=>{ body+=opexRow(c); });
+    if(ovhDepts.length){
+      const cells=MONTHS.map(m=>`<td class="mcelln actual" title="Overhead expenses · ${m.label} — Odoo expense reports by ${ovhDepts.map(d=>d||"untagged").join(", ")} (actuals; not in the synced G/L rows, which exclude T&E accounts)"><span class="h">${ovhExpM(m.key)>0.5?money0(ovhExpM(m.key)):"·"}</span></td>`);
+      const y=YIDX.map(ix=>`<td class="mcelln col-tot"><span class="h">${money0(sumIdx(MKEYS.map(ovhExpM),ix))}</span></td>`);
+      body+=row(`Overhead expenses <span class="muted" style="font-weight:400">· Odoo expense reports — Ops, S&amp;M, untagged</span>`,cells,y,money0(sumK(ovhExpM)));
+    }
     body+=moneyRow("Total opex",opexM,"grand");
     body+=grpRow("Operating income");
     body+=moneyRow("Operating income",oper,"grand",{signCls:true});
