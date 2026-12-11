@@ -76,9 +76,13 @@ async function handle(db, req) {
     if (!odoo.configured) return json(503, { error: "Odoo is not configured (ODOO_URL / ODOO_DB / ODOO_USER / ODOO_PASSWORD)" });
     try {
       const counts = await runSync(db, odoo);
+      // Same trace the nightly run leaves — the "skipped (...)" strings for
+      // optional sets (expenses, G/L) are only visible here.
+      console.log(`[manual-sync] ok ${JSON.stringify(counts)}`);
       return json(200, { ok: true, counts });
     } catch (e) {
       if (e.busy) return json(409, { error: e.message });
+      console.error(`[manual-sync] FAILED: ${e.message}`);
       return json(502, { error: `Odoo sync failed: ${e.message}` });
     }
   }
