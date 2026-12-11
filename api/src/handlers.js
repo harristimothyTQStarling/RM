@@ -288,6 +288,12 @@ async function handle(db, req) {
       if (!proj) return json(400, { error: "no such active billable project" });
       return json(200, await store.mapOpportunityToProject(db, user, oppId, projectId));
     }
+    if (method === "GET" && path === "/api/expenses") {
+      // Odoo employee expenses aggregated month x practice — same restriction
+      // as the P&L tab they feed.
+      if (!canPnl(user)) return json(403, { error: "P&L access is restricted" });
+      return json(200, await store.getExpenses(db));
+    }
     if (method === "GET" && path === "/api/opex") {
       // P&L operating expenses — PNL_UPNS only, read included (the P&L tab
       // itself is restricted, so its data is too).

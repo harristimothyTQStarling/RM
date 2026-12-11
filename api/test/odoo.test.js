@@ -209,6 +209,11 @@ test("syncAll caches reference data and scopes actuals to the roster", async () 
     "resource.calendar.leaves": [
       { id: 71, name: "Independence Day", date_from: "2026-07-03 05:00:00", date_to: "2026-07-03 23:59:59" },
     ],
+    "hr.expense": [
+      { id: 301, date: "2026-05-14", total_amount: 125.5, state: "paid", department_id: [4, "Risk"], employee_id: [110, "Ken Sousa"], product_id: [7, "Travel"] },
+      { id: 302, date: "2026-05-20", total_amount: 60, state: "approved", department_id: false, employee_id: [110, "Ken Sousa"], product_id: false },
+      { id: 303, date: false, total_amount: 99, state: "paid", department_id: [4, "Risk"], employee_id: [110, "Ken"], product_id: false },  // dateless -> dropped
+    ],
   };
   const DIRECT = new Set(["name", "active", "job_title", "department_id", "partner_id", "stage_id", "type", "employee_id", "project_id", "date", "unit_amount"]);
   const fakeOdoo = {
@@ -236,7 +241,15 @@ test("syncAll caches reference data and scopes actuals to the roster", async () 
     { employee_id: 155, project_id: 119, month: "2026-04-01", hours: 8 },   // departed person, history kept
   ]);
   const sync = await db.all("SELECT source FROM sync_state ORDER BY source");
-  assert.deepEqual(sync.map((s) => s.source), ["ref_actual", "ref_holiday", "ref_milestone", "ref_opportunity", "ref_person", "ref_project"]);
+  assert.deepEqual(sync.map((s) => s.source), ["ref_actual", "ref_expense", "ref_holiday", "ref_milestone", "ref_opportunity", "ref_person", "ref_project"]);
+
+  // Expenses: dated lines land with their department label; dateless dropped.
+  assert.equal(counts.ref_expense, 2);
+  const ex = await db.all("SELECT id, month, dept, category, amount FROM ref_expense ORDER BY id");
+  assert.deepEqual(ex, [
+    { id: 301, month: "2026-05-01", dept: "Risk", category: "Travel", amount: 125.5 },
+    { id: 302, month: "2026-05-01", dept: "", category: "", amount: 60 },
+  ]);
 
   // The reference payload carries the capacity-proration inputs to the client.
   const ref = await require("../src/store").getReference(db);

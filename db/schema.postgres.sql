@@ -358,6 +358,19 @@ CREATE TABLE IF NOT EXISTS revenue_target_dept (
   PRIMARY KEY (month, dept)
 );
 
+-- Employee expenses synced read-only from Odoo (hr.expense, approved onward),
+-- replaced wholesale on every sync. Feeds the P&L's practice-expense rows;
+-- served aggregated (month x practice) through the PNL_UPNS-gated endpoint.
+CREATE TABLE IF NOT EXISTS ref_expense (
+  id       INTEGER PRIMARY KEY,
+  month    DATE          NOT NULL,
+  dept     VARCHAR(256)  NOT NULL DEFAULT '',
+  employee VARCHAR(256)  NOT NULL DEFAULT '',
+  category VARCHAR(256)  NOT NULL DEFAULT '',
+  amount   NUMERIC(14,2) NOT NULL,
+  state    VARCHAR(32)   NOT NULL DEFAULT ''
+);
+
 -- Monthly operating expenses by category, entered on the P&L Report tab
 -- (PNL_UPNS only). Company-level: the P&L subtracts these from gross margin.
 CREATE TABLE IF NOT EXISTS opex (

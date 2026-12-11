@@ -41,6 +41,28 @@ test("putOpex: upsert, clear, and read back by category", async () => {
   assert.deepEqual(audits.map(a => a.action), ["insert", "insert", "insert", "update", "delete"]);
 });
 
+test("getExpenses: aggregates synced Odoo expense lines to month x practice", async () => {
+  const db = open({ driver: "sqlite", file: ":memory:" });
+  const ins = (id, month, dept, emp, amt) =>
+    db.run("INSERT INTO ref_expense (id, month, dept, employee, category, amount, state) VALUES (?,?,?,?,?,?,?)",
+      [id, month, dept, emp, "Travel", amt, "paid"]);
+  await ins(1, "2026-10-01", "Risk", "A", 100.25);
+  await ins(2, "2026-10-01", "Risk", "B", 49.75);
+  await ins(3, "2026-10-01", "Business Advisory", "C", 300);
+  await ins(4, "2026-11-01", "Risk", "A", 80);
+  await ins(5, "2026-11-01", "", "D", 25);   // no department -> "" bucket
+
+  const r = await store.getExpenses(db);
+  const m = Object.fromEntries(r.rows.map(x => [`${x.month}|${x.dept}`, x.amount]));
+  assert.equal(m["2026-10|Risk"], 150, "lines sum per month and practice");
+  assert.equal(m["2026-10|Business Advisory"], 300);
+  assert.equal(m["2026-11|Risk"], 80);
+  assert.equal(m["2026-11|"], 25, "department-less lines keep their own bucket");
+  assert.equal(r.rows.length, 4);
+  const risk = r.rows.find(x => x.month === "2026-10" && x.dept === "Risk");
+  assert.equal(risk.n, 2, "line count rides along");
+});
+
 test("putOpex: rejects bad input", async () => {
   const db = open({ driver: "sqlite", file: ":memory:" });
   await assert.rejects(() => store.putOpex(db, U, { month: "2027-01", category: "", amount: 5 }), /category/);

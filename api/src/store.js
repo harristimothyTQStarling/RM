@@ -149,6 +149,13 @@ async function putOpex(db, user, t) {
   return { amount };
 }
 
+/** Synced Odoo employee expenses, aggregated to month x practice for the P&L
+ *  (PNL_UPNS only). Per-employee lines stay server-side on purpose. */
+async function getExpenses(db) {
+  const rows = await db.all("SELECT month, dept, SUM(amount) AS amount, COUNT(*) AS n FROM ref_expense GROUP BY month, dept");
+  return { rows: rows.map((r) => ({ month: String(r.month).slice(0, 7), dept: r.dept || "", amount: Math.round(Number(r.amount) * 100) / 100, n: Number(r.n) })) };
+}
+
 /* --------------------------------------------------------- proposed hires -- */
 /** Candidate name pinned to one (TBA pool × project) pair. Free text — the
  *  person usually doesn't exist in Odoo yet. Blank name clears the entry.
@@ -1138,4 +1145,4 @@ async function getChanges(db, from, to) {
       oldValue: e.old_value == null ? null : String(e.old_value), newValue: e.new_value == null ? null : String(e.new_value) })) };
 }
 
-module.exports = { getPlan, getReference, putAllocation, putAllocations, reassignAllocations, clearDepartedForecast, clearLostOpportunity, mapOpportunityToProject, putCapacity, putRate, putTbh, deleteTbh, shiftTbhForecast, moveTbaTarget, transferHours, normalizeTbaPools, roleSlug, tbaName, normShore, putImportMap, putProposedHire, putBillingType, putTarget, getOpex, putOpex, takeSnapshot, getChanges, pruneHistory, Conflict, PastMonth, monthKey, currentMonthStart };
+module.exports = { getPlan, getReference, putAllocation, putAllocations, reassignAllocations, clearDepartedForecast, clearLostOpportunity, mapOpportunityToProject, putCapacity, putRate, putTbh, deleteTbh, shiftTbhForecast, moveTbaTarget, transferHours, normalizeTbaPools, roleSlug, tbaName, normShore, putImportMap, putProposedHire, putBillingType, putTarget, getOpex, putOpex, getExpenses, takeSnapshot, getChanges, pruneHistory, Conflict, PastMonth, monthKey, currentMonthStart };

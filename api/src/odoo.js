@@ -354,6 +354,31 @@ async function readActuals(odoo, from, to) {
 }
 
 /**
+ * Employee expenses (hr.expense), approved onward — draft and refused lines
+ * are excluded. Each line keeps the department Odoo stamped on it (the
+ * employee's practice), its expense-date month and its category, feeding the
+ * P&L's "Practice expenses" rows. Volume is small, so no date window: the
+ * client only renders months inside the app's planning window anyway.
+ */
+const EXPENSE_STATES = ["approved", "posted", "in_payment", "paid", "done"];
+async function readExpenses(odoo) {
+  const rows = await odoo.searchRead("hr.expense",
+    [["state", "in", EXPENSE_STATES]],
+    ["date", "total_amount", "state", "department_id", "employee_id", "product_id"]);
+  return rows
+    .map((r) => ({
+      id: r.id,
+      month: r.date ? `${String(r.date).slice(0, 7)}-01` : null,
+      dept: m2oName(r.department_id) || "",
+      employee: m2oName(r.employee_id) || "",
+      category: m2oName(r.product_id) || "",
+      amount: Math.round((Number(r.total_amount) || 0) * 100) / 100,
+      state: String(r.state || ""),
+    }))
+    .filter((x) => x.month && x.amount);
+}
+
+/**
  * Fixed-fee milestone billing: which projects are milestone-billed, and the
  * milestones themselves. A project is milestone-billed when any sale order
  * line backing it (via project.sale_line_id or its tasks' sale_line_id) has
@@ -638,6 +663,10 @@ async function syncAll(db, odoo, { actualsFrom, actualsTo } = {}) {
   // just keeps whatever was cached rather than failing the whole sync.
   try { out.ref_holiday = await replaceAll(db, "ref_holiday", await readHolidays(odoo), ["id", "name", "date_from", "date_to"]); }
   catch (e) { out.ref_holiday = `skipped (${e.message})`; }
+  // Employee expenses feed the P&L's practice-expense rows; an API user
+  // without expense access keeps the cached rows rather than failing the sync.
+  try { out.ref_expense = await replaceAll(db, "ref_expense", await readExpenses(odoo), ["id", "month", "dept", "employee", "category", "amount", "state"]); }
+  catch (e) { out.ref_expense = `skipped (${e.message})`; }
   // An opp that is open again is by definition not awaiting a project mapping,
   // so the merge clears the flag; reconcile re-flags closed ones right after.
   out.ref_opportunity = await syncMerge(db, "ref_opportunity", opps.map((o) => ({ ...o, needs_project: 0 })),
@@ -708,6 +737,6 @@ async function runSync(db, odoo) {
 module.exports = {
   Odoo, OdooError, syncAll, runSync, actualsWindow, reconcileClosedCrm,
   readPeople, readProjects, readOpportunities, readOppsByIds, readActuals,
-  readEmploymentDates, readHolidays, readMilestones, backfillNames,
+  readEmploymentDates, readHolidays, readMilestones, readExpenses, backfillNames,
   shapePeople, m2oName, m2oId,
 };

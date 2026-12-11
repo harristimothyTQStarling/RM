@@ -2741,15 +2741,18 @@ function renderCrmCheck(){
    operating expenses entered on this tab = operating income. The department
    dropdown scopes revenue, people cost and the practice target; opex stays
    company-level and shows only unfiltered. */
-const PNL={ opex:null, loading:false, err:null, extraCats:[] };
+const PNL={ opex:null, exp:null, expOpen:false, loading:false, err:null, extraCats:[] };
 const OPEX_DEFAULT_CATS=["G&A","Software & tools","Facilities","Sales & Marketing"];
 async function loadOpex(force){
-  if(PNL.loading || (PNL.opex && !force)) return;
+  if(PNL.loading || (PNL.opex && PNL.exp && !force)) return;
   PNL.loading=true; PNL.err=null;
   try{
-    const r=await api("GET","/api/opex");
+    const [r,ex]=await Promise.all([api("GET","/api/opex"), api("GET","/api/expenses")]);
     PNL.opex={};
     (r.rows||[]).forEach(x=>{ (PNL.opex[x.category]=PNL.opex[x.category]||{})[x.month]=Number(x.amount); });
+    // Odoo employee expenses, month x practice (approved onward).
+    PNL.exp={};
+    (ex.rows||[]).forEach(x=>{ const d=x.dept||""; (PNL.exp[d]=PNL.exp[d]||{})[x.month]=(PNL.exp[d][x.month]||0)+Number(x.amount); });
   }catch(e){ PNL.err=e.message; }
   PNL.loading=false;
   if(VIEW==="pnl") renderPnl();
@@ -2763,9 +2766,9 @@ function renderPnl(){
   const dept=F.dept!=="all"? F.dept : null;
   const deptName=dept==="__none__"? "Unassigned" : dept;
   const head=(bodyHtml)=>`<div class="panel"><div class="panel-hd"><div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap"><h2 style="white-space:nowrap">P&amp;L report${dept?` · ${esc(deptName)}`:""}</h2></div>`+
-    `<span class="hint">revenue = actual billable for closed months, forecast × rates + milestone schedules forward · people cost = fully loaded cost cards (Employee Margin basis, projected TBA included) · pipeline is Odoo-probability-weighted upside, shown above the line but excluded from margin · opex is company-level, entered here · targets come from Revenue vs Target</span></div>${bodyHtml}</div>`;
+    `<span class="hint">revenue = actual billable for closed months, forecast × rates + milestone schedules forward · people cost = fully loaded cost cards (Employee Margin basis, projected TBA included) · practice expenses = Odoo expense reports (approved onward) in the month they were incurred — actuals only, open months show none · pipeline is Odoo-probability-weighted upside, shown above the line but excluded from margin · opex is company-level, entered here · targets come from Revenue vs Target</span></div>${bodyHtml}</div>`;
   if(COST.err||PNL.err){ root.innerHTML=head(`<div style="padding:18px"><p>⚠ ${esc(COST.err||PNL.err)}</p></div>`); return; }
-  if(!COST.rates||!PNL.opex){ loadCost(); loadOpex(); root.innerHTML=head(`<div style="padding:18px" class="muted">Loading cost data…</div>`); return; }
+  if(!COST.rates||!PNL.opex||!PNL.exp){ loadCost(); loadOpex(); root.innerHTML=head(`<div style="padding:18px" class="muted">Loading cost data…</div>`); return; }
 
   // Practice scoping — the same accessors the Revenue vs Target tab uses.
   const pIn =p=> !dept? true : dept==="__none__"? !(p.dept&&DEPTS.includes(p.dept)) : p.dept===dept;
@@ -2787,7 +2790,14 @@ function renderPnl(){
   ppl.forEach(p=>{ (byType[p.type==="contractor"?"contractor":p.type==="tbh"?"tbh":"employee"]).push(p); });
   const typeCost={}; Object.keys(byType).forEach(t=>{ const m={}; MKEYS.forEach(k=>{ m[k]=byType[t].reduce((s,p)=>s+personMonthCost(p.id,k),0); }); typeCost[t]=m; });
   const costM=k=>typeCost.employee[k]+typeCost.contractor[k]+typeCost.tbh[k];
-  const gross=k=>revs[k]-costM(k);
+  // Odoo employee expenses (approved onward), attributed to the expense's own
+  // department. Actuals only — open months show nothing until expenses land.
+  const expIn=d=> !dept? true : dept==="__none__"? !(d&&DEPTS.includes(d)) : d===dept;
+  const expScoped=Object.keys(PNL.exp).filter(expIn)
+    .sort((a,b)=>Object.values(PNL.exp[b]).reduce((s,x)=>s+x,0)-Object.values(PNL.exp[a]).reduce((s,x)=>s+x,0));
+  const expM=k=>expScoped.reduce((s,d)=>s+((PNL.exp[d]||{})[k]||0),0);
+  const totalCostM=k=>costM(k)+expM(k);
+  const gross=k=>revs[k]-totalCostM(k);
 
   // Company-level opex (hidden when a practice is selected — it has no owner).
   const opexCats=[...new Set([...OPEX_DEFAULT_CATS, ...Object.keys(PNL.opex), ...PNL.extraCats])];
@@ -2834,7 +2844,10 @@ function renderPnl(){
   if(n("employee"))   body+=moneyRow(`Employees <span class="muted">· ${n("employee")}</span>`,k=>typeCost.employee[k]);
   if(n("contractor")) body+=moneyRow(`Contractors <span class="muted">· ${n("contractor")}</span>`,k=>typeCost.contractor[k]);
   if(n("tbh"))        body+=moneyRow(`TBA pools · projected <span class="muted">· ${n("tbh")}</span>`,k=>typeCost.tbh[k]);
-  body+=moneyRow("Total people cost",costM,"grand");
+  body+=moneyRow("Total people cost",costM);
+  body+=moneyRow(`<span data-pnlexp style="cursor:pointer" title="Odoo expense reports, approved onward, by the expense's department — click to break out per practice">${PNL.expOpen?"▾":"▸"} Practice expenses <span class="muted" style="font-weight:400">· Odoo expense reports</span></span>`,expM);
+  if(PNL.expOpen) expScoped.forEach(d=>{ body+=moneyRow(`<span class="muted" style="padding-left:18px">· ${esc(d||"No practice")}</span>`,k=>(PNL.exp[d]||{})[k]||0); });
+  body+=moneyRow("Total cost",totalCostM,"grand");
   body+=grpRow("Gross margin");
   body+=moneyRow("Gross profit",gross,"grand",{signCls:true});
   body+=pctRow("Gross margin %",gross,k=>revs[k]);
@@ -3783,6 +3796,8 @@ document.getElementById("viewRoot").addEventListener("click",async e=>{
   if(tgRow){ const k=tgRow.dataset.tg;
     if(tgOpen.has(k)) tgOpen.delete(k); else tgOpen.add(k);
     keepScroll(renderTargets); return; }
+  if(e.target.closest("[data-pnlexp]")){   // P&L: break practice expenses out per practice
+    PNL.expOpen=!PNL.expOpen; keepScroll(renderPnl); return; }
   if(e.target.closest("[data-addopexcat]")){   // P&L: add an opex category row
     const inp=document.getElementById("opexNewCat");
     const name=inp? inp.value.trim() : "";
@@ -4728,6 +4743,7 @@ async function bootstrap(){
   COST.rates = null;
   CHG.data = null;
   PNL.opex = null;
+  PNL.exp = null;
   const who=document.getElementById("whoami");
   if(who) who.innerHTML = `${esc(ME.name||ME.upn)} · ${ME.canEdit?"editor":"view only"} · <a href="/auth/logout">sign out</a>`;
 
