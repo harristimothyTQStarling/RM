@@ -55,7 +55,7 @@ async function getPlan(db, scenario = "baseline") {
   // hidden from the app entirely: rows that target one are filtered out of every
   // read. The underlying data stays in the tables, so this is reversible.
   const notNonBillable = "NOT EXISTS (SELECT 1 FROM ref_project np WHERE np.billable = 0 AND target_key = 'prj:' || np.id)";
-  const [allocations, capacity, tbh, importMap, rates, proposed, targets] = await Promise.all([
+  const [allocations, capacity, tbh, importMap, rates, proposed, targets, targetsDept] = await Promise.all([
     db.all(`SELECT resource_key, target_key, month, hours, version, updated_by, updated_at FROM allocation WHERE scenario = ? AND ${notNonBillable}`, [scenario]),
     db.all("SELECT resource_key, hours_per_month, version FROM capacity_override WHERE scenario = ?", [scenario]),
     db.all("SELECT tbh_key, name, role, dept, shore, start_month, capacity, version FROM tbh WHERE scenario = ?", [scenario]),
@@ -63,6 +63,7 @@ async function getPlan(db, scenario = "baseline") {
     db.all(`SELECT resource_key, target_key, rate, version FROM bill_rate WHERE scenario = ? AND ${notNonBillable}`, [scenario]),
     db.all(`SELECT resource_key, target_key, name FROM proposed_hire WHERE scenario = ? AND ${notNonBillable}`, [scenario]),
     db.all("SELECT month, amount FROM revenue_target"),
+    db.all("SELECT month, dept, amount FROM revenue_target_dept"),
   ]);
   return {
     scenario,
@@ -81,26 +82,42 @@ async function getPlan(db, scenario = "baseline") {
     importMap: importMap.reduce((acc, r) => { (acc[r.kind] ||= {})[r.source_name] = r.target_key; return acc; }, { person: {}, project: {} }),
     proposed: proposed.map(r => ({ resourceKey: r.resource_key, targetKey: r.target_key, name: r.name })),
     targets: targets.map(t => ({ month: String(t.month).slice(0, 7), amount: Number(t.amount) })),
+    targetsDept: targetsDept.map(t => ({ month: String(t.month).slice(0, 7), dept: t.dept, amount: Number(t.amount) })),
   };
 }
 
 /* ------------------------------------------------------- revenue targets -- */
-/** Company monthly revenue target: amount null/empty clears the month. */
+/** Monthly revenue target: amount null/empty clears the month. With t.dept
+ *  set, the row is a per-practice target in revenue_target_dept; without it,
+ *  the legacy company-level row. The report sums practice rows into the
+ *  month's total when any exist, falling back to the company row otherwise. */
 async function putTarget(db, user, t) {
   const month = monthKey(t.month);
-  const cur = await db.get("SELECT month, amount FROM revenue_target WHERE month = ?", [month]);
+  const dept = String(t.dept || "").trim();
+  if (dept.length > 128) { const e = new Error("dept too long"); e.code = "bad_request"; throw e; }
+  const auditKey = dept ? `${month.slice(0, 7)}|${dept}` : month.slice(0, 7);
+  const cur = dept
+    ? await db.get("SELECT month, amount FROM revenue_target_dept WHERE month = ? AND dept = ?", [month, dept])
+    : await db.get("SELECT month, amount FROM revenue_target WHERE month = ?", [month]);
   if (t.amount === null || t.amount === undefined || t.amount === "") {
-    if (cur) { await db.run("DELETE FROM revenue_target WHERE month = ?", [month]);
-      await audit(db, user.upn, "target", month.slice(0, 7), "delete", cur.amount, null); }
+    if (cur) {
+      if (dept) await db.run("DELETE FROM revenue_target_dept WHERE month = ? AND dept = ?", [month, dept]);
+      else await db.run("DELETE FROM revenue_target WHERE month = ?", [month]);
+      await audit(db, user.upn, "target", auditKey, "delete", cur.amount, null);
+    }
     return { cleared: true };
   }
   const amount = Math.round(Number(t.amount) * 100) / 100;
   if (!Number.isFinite(amount) || amount < 0) { const e = new Error("target must be a number >= 0"); e.code = "bad_request"; throw e; }
-  await db.run(
+  if (dept) await db.run(
+    `INSERT INTO revenue_target_dept (month, dept, amount, updated_by, updated_at) VALUES (?,?,?,?,?)
+     ON CONFLICT (month, dept) DO UPDATE SET amount=excluded.amount, updated_by=excluded.updated_by, updated_at=excluded.updated_at`,
+    [month, dept, amount, user.upn, nowIso()]);
+  else await db.run(
     `INSERT INTO revenue_target (month, amount, updated_by, updated_at) VALUES (?,?,?,?)
      ON CONFLICT (month) DO UPDATE SET amount=excluded.amount, updated_by=excluded.updated_by, updated_at=excluded.updated_at`,
     [month, amount, user.upn, nowIso()]);
-  if (!cur || Number(cur.amount) !== amount) await audit(db, user.upn, "target", month.slice(0, 7), cur ? "update" : "insert", cur ? cur.amount : null, amount);
+  if (!cur || Number(cur.amount) !== amount) await audit(db, user.upn, "target", auditKey, cur ? "update" : "insert", cur ? cur.amount : null, amount);
   return { amount };
 }
 

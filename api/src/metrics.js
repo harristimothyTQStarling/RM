@@ -142,6 +142,11 @@ function buildIndex(reference, plan) {
   (plan.rates || []).forEach((r) => { if (r.rate > 0) ix.rates.set(`${fromResKey(r.resourceKey)}|${fromTgtKey(r.targetKey)}`, Number(r.rate) || 0); });
   (plan.capacity || []).forEach((c) => ix.capacity.set(fromResKey(c.resourceKey), c.hoursPerMonth));
   (plan.targets || []).forEach((t) => ix.targets.set(t.month, t.amount));
+  // Practice targets override the legacy company row: a month with any
+  // per-dept rows uses their SUM as its target (same rule as the UI).
+  const deptSum = new Map();
+  (plan.targetsDept || []).forEach((t) => deptSum.set(t.month, (deptSum.get(t.month) || 0) + (Number(t.amount) || 0)));
+  deptSum.forEach((amt, month) => ix.targets.set(month, amt));
 
   ix.isMs = (jid) => ix.billing.get(String(jid)) === "milestone";
   // personProjects(): forecast projects UNION projects with logged actuals

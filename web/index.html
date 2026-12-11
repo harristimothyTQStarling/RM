@@ -786,7 +786,7 @@ function boundaryLabel(){
    write is rejected rather than silently overwriting a colleague. */
 const MATCH_V=2;   // bump when the auto-matcher changes — invalidates remembered mappings
 let ME = { upn:"", name:"", canEdit:false, canImport:false };
-let state = { alloc:{}, capacity:{}, rates:{}, tbh:[], proposed:{}, theme:null, viewMode:"hours", importMap:{people:{},projects:{},v:MATCH_V}, lastImport:null };
+let state = { alloc:{}, capacity:{}, rates:{}, tbh:[], proposed:{}, targets:{}, targetsDept:{}, theme:null, viewMode:"hours", importMap:{people:{},projects:{},v:MATCH_V}, lastImport:null };
 let VER = {};                      // "resourceKey|targetKey|YYYY-MM" -> version last seen from the server
 let RATE_VER = {};                 // "resourceKey|targetKey" -> bill-rate version last seen from the server
 // Hours vs dollars is a personal display preference, not plan data — kept per browser.
@@ -2308,25 +2308,44 @@ function renderVariance(){
 }
 
 /* ==================== REVENUE vs TARGET ==================== */
-/* Company monthly revenue targets (entered on this tab, stored server-side and
-   shared) against the plan's revenue: closed months are actual billable
-   revenue from Odoo, open months forecast hours × pair rates, milestone
-   projects their placed schedule. Company-level — the people filters are
-   deliberately ignored here. */
-function companyMonthRevenue(k){
-  let t=0;
-  allPeople().forEach(p=>personProjects(p.id).forEach(j=>{ if(isMsProj(j)) return; t+=alloc(p.id,j,k)*rateAt(p.id,j,k); }));
-  ALL_PROJECTS.forEach(pr=>{ if(isMsProj(pr.id)) t+=msRev(pr.id,k); });
-  return t;
+/* Monthly revenue targets (entered on this tab, stored server-side and shared)
+   against the plan's revenue: closed months are actual billable revenue from
+   Odoo, open months forecast hours × pair rates, milestone projects their
+   placed schedule. The DEPARTMENT dropdown scopes the whole report to one
+   practice (the people-type filter and search don't apply here): plan revenue
+   follows the department of the person delivering the hours, pipeline follows
+   the deal's practice tag, and targets are entered per practice. */
+
+/* CRM tag → practice (department). A deal's practice is its first mapped tag;
+   open deals with no mapped tag are flagged on the Mismatches tab. */
+const TAG_PRACTICE={ "advisory":"Business Advisory", "ai":"AI", "risk":"Risk", "staff aug":"Staff Aug" };
+function oppPractice(o){
+  for(const t of (o.tags||[])){ const m=TAG_PRACTICE[String(t).trim().toLowerCase()]; if(m) return m; }
+  return null;
+}
+/* A milestone project's revenue has no person attached — it belongs to the
+   practice of the people staffed on it: most people wins, ties go to the
+   department with more forecast hours. Null when nobody with a department is
+   attached (then it only appears unfiltered / under Unassigned). */
+function msProjPractice(projid){
+  const cnt={}, hrs={};
+  allPeople().forEach(p=>{ const a=state.alloc[p.id]&&state.alloc[p.id][projid]; if(!a) return;
+    const d=p.dept||""; if(!d) return;
+    cnt[d]=(cnt[d]||0)+1;
+    hrs[d]=(hrs[d]||0)+Object.values(a).reduce((s,x)=>s+(+x||0),0); });
+  let win=null;
+  Object.keys(cnt).forEach(d=>{ if(!win||cnt[d]>cnt[win]||(cnt[d]===cnt[win]&&(hrs[d]||0)>(hrs[win]||0))) win=d; });
+  return win;
 }
 /* Plan revenue split by target kind: delivery projects vs CRM forecasts entered
-   in the app. Milestone schedules belong to projects by construction. */
-function planRevenueSplit(k){
+   in the app. Milestone schedules belong to projects by construction. Optional
+   pIn/msIn narrow to one practice's people / milestone projects. */
+function planRevenueSplit(k, pIn, msIn){
   let prj=0, crm=0;
-  allPeople().forEach(p=>personProjects(p.id).forEach(j=>{ if(isMsProj(j)) return;
+  allPeople().forEach(p=>{ if(pIn&&!pIn(p)) return; personProjects(p.id).forEach(j=>{ if(isMsProj(j)) return;
     const v=alloc(p.id,j,k)*rateAt(p.id,j,k);
-    if(String(j).startsWith("crm-")) crm+=v; else prj+=v; }));
-  ALL_PROJECTS.forEach(pr=>{ if(isMsProj(pr.id)) prj+=msRev(pr.id,k); });
+    if(String(j).startsWith("crm-")) crm+=v; else prj+=v; }); });
+  ALL_PROJECTS.forEach(pr=>{ if(isMsProj(pr.id)&&(!msIn||msIn(pr.id))) prj+=msRev(pr.id,k); });
   return {prj,crm};
 }
 /* Does this CRM opp already carry forecast hours in the plan? Then its revenue
@@ -2349,13 +2368,14 @@ function tagBucket(tags){
   if(t.some(x=>x.includes("expected"))) return "Expected";
   return "Untagged";
 }
-function pipelineSpread(){
+function pipelineSpread(oppIn){
   const out={}, outW={}; PIPE_BUCKETS.forEach(b=>{ out[b]={}; outW[b]={}; });
   const deals={}; PIPE_BUCKETS.forEach(b=>deals[b]=0);
   const perDeal=[];
   CRM_PROJECTS.forEach(o=>{
     if(!(o.expectedRevenue>0) || !(o.expectedMonths>0) || !o.expectedStartDate) return;
     if(crmInPlan(o.id)) return;                      // already forecasted in the plan
+    if(oppIn && !oppIn(o)) return;                   // practice filter via CRM tag
     const b=tagBucket(o.tags); deals[b]++;
     const w=Math.max(0,Math.min(100,Number(o.probability)||0))/100;   // Odoo probability
     const d=new Date(o.expectedStartDate+"T00:00:00");
@@ -2378,20 +2398,42 @@ function pipelineSpread(){
   return {byBucket:out, byBucketW:outW, deals, perDeal};
 }
 function renderTargets(){
-  const tgt=k=>Number(state.targets[k])||0;
-  const revs={}; MKEYS.forEach(k=>{ revs[k]=companyMonthRevenue(k); });
+  // Practice scope from the department dropdown (the people-type filter and
+  // search deliberately don't apply on this tab).
+  const dept=F.dept!=="all"? F.dept : null;
+  const deptName=dept==="__none__"? "Unassigned" : dept;
+  const canT=!!(ME&&ME.canTarget);
+  const pIn =p=> !dept? true : dept==="__none__"? !(p.dept&&DEPTS.includes(p.dept)) : p.dept===dept;
+  const msIn=pid=> !dept? true : dept==="__none__"? !msProjPractice(pid) : msProjPractice(pid)===dept;
+  const oppIn=o=> !dept? true : dept==="__none__"? !oppPractice(o) : oppPractice(o)===dept;
+
+  // Targets: per-practice rows sum into the company total; a month without
+  // practice rows falls back to the legacy company-level entry.
+  const dT=state.targetsDept||{};
+  const practiceList=[...new Set([...DEPTS, ...Object.keys(dT)])];
+  const monthPr=k=>Object.keys(dT).filter(d=>dT[d][k]!=null);
+  const companyTgtRaw=k=>{ const ds=monthPr(k); return ds.length? ds.reduce((s,d)=>s+(Number(dT[d][k])||0),0) : state.targets[k]; };
+  const tgtRaw=k=> dept? (dept==="__none__"? undefined : (dT[dept]||{})[k]) : companyTgtRaw(k);
+  const tgt=k=>Number(tgtRaw(k))||0;
   const sumK=(keys,f)=>keys.reduce((s,k)=>s+f(k),0);
   const attCls=(t,r)=>!t?"":(r/t>=0.95?"v-on":"v-under");
   const money0=n=>"$"+Math.round(n).toLocaleString();
 
-  const tgtCells=MONTHS.map(m=> (ME&&ME.canTarget)
-    ? `<td class="mcelln"><input type="number" min="0" step="1000" value="${state.targets[m.key]??""}" data-tgt="${m.key}" style="width:86px;padding:4px 6px;text-align:right" title="Monthly revenue target for ${m.label} — saved for everyone; blank clears it"></td>`
-    : `<td class="mcelln"><span class="h">${state.targets[m.key]!=null?money0(tgt(m.key)):"·"}</span></td>`);
+  const tgtInput=(val,k,d,label)=>`<td class="mcelln"><input type="number" min="0" step="1000" value="${val??""}" data-tgt="${k}"${d?` data-tgtdept="${esc(d)}"`:""} style="width:86px;padding:4px 6px;text-align:right" title="Monthly revenue target for ${label}${d?` · ${esc(d)}`:""} — saved for everyone; blank clears it"></td>`;
+  const tgtCells=MONTHS.map(m=>{
+    if(dept==="__none__") return `<td class="mcelln"><span class="h">·</span></td>`;
+    if(dept) return canT? tgtInput((dT[dept]||{})[m.key],m.key,dept,m.label)
+      : `<td class="mcelln"><span class="h">${(dT[dept]||{})[m.key]!=null?money0(tgt(m.key)):"·"}</span></td>`;
+    const ds=monthPr(m.key);
+    if(ds.length) return `<td class="mcelln" title="${m.label}: sum of ${ds.length} practice target${ds.length===1?"":"s"} — expand the Target row to edit them"><span class="h">${money0(tgt(m.key))}</span></td>`;
+    return canT? tgtInput(state.targets[m.key],m.key,null,m.label)
+      : `<td class="mcelln"><span class="h">${state.targets[m.key]!=null?money0(tgt(m.key)):"·"}</span></td>`;
+  });
   const tgtY=YIDX.map(ix=>`<td class="mcelln col-tot"><span class="h">${money0(sumIdx(MKEYS.map(tgt),ix))}</span></td>`);
 
-  const split={}; MKEYS.forEach(k=>{ split[k]=planRevenueSplit(k); });
-  MKEYS.forEach(k=>{ revs[k]=split[k].prj+split[k].crm; });
-  const pipe=pipelineSpread();
+  const split={}; MKEYS.forEach(k=>{ split[k]=planRevenueSplit(k,pIn,msIn); });
+  const revs={}; MKEYS.forEach(k=>{ revs[k]=split[k].prj+split[k].crm; });
+  const pipe=pipelineSpread(oppIn);
   const pipeB=(b,k)=>pipe.byBucket[b][k]||0;
   const pipeBW=(b,k)=>pipe.byBucketW[b][k]||0;
   const pipeM=k=>PIPE_BUCKETS.reduce((s,b)=>s+pipeB(b,k),0);
@@ -2453,10 +2495,10 @@ function renderTargets(){
 
   // CRM forecasts per deal (same alloc × rate basis as the split row)
   const crmDeals=(()=>{ const m=new Map();
-    allPeople().forEach(p=>personProjects(p.id).forEach(j=>{ if(!String(j).startsWith("crm-")||isMsProj(j)) return;
+    allPeople().forEach(p=>{ if(!pIn(p)) return; personProjects(p.id).forEach(j=>{ if(!String(j).startsWith("crm-")||isMsProj(j)) return;
       MKEYS.forEach(k=>{ const v=alloc(p.id,j,k)*rateAt(p.id,j,k); if(!v) return;
         const g=m.get(String(j))||{jid:String(j),months:{}};
-        g.months[k]=(g.months[k]||0)+v; m.set(String(j),g); }); }));
+        g.months[k]=(g.months[k]||0)+v; m.set(String(j),g); }); }); });
     return [...m.values()].map(g=>({...g,total:Object.values(g.months).reduce((s,x)=>s+x,0),pr:projById(g.jid)}))
       .sort((a,b)=>b.total-a.total); })();
   const crmDrill=tgOpen.has("crmF")? crmDeals.map(g=>
@@ -2464,11 +2506,11 @@ function renderTargets(){
 
   // Delivery projects per project (alloc × rate; milestone projects use their schedule)
   const prjList=(()=>{ const m=new Map();
-    allPeople().forEach(p=>personProjects(p.id).forEach(j=>{ if(String(j).startsWith("crm-")||isMsProj(j)) return;
+    allPeople().forEach(p=>{ if(!pIn(p)) return; personProjects(p.id).forEach(j=>{ if(String(j).startsWith("crm-")||isMsProj(j)) return;
       MKEYS.forEach(k=>{ const v=alloc(p.id,j,k)*rateAt(p.id,j,k); if(!v) return;
         const g=m.get(String(j))||{jid:String(j),months:{}};
-        g.months[k]=(g.months[k]||0)+v; m.set(String(j),g); }); }));
-    ALL_PROJECTS.forEach(pr=>{ if(!isMsProj(pr.id)) return;
+        g.months[k]=(g.months[k]||0)+v; m.set(String(j),g); }); }); });
+    ALL_PROJECTS.forEach(pr=>{ if(!isMsProj(pr.id)||!msIn(pr.id)) return;
       MKEYS.forEach(k=>{ const v=msRev(pr.id,k); if(!v) return;
         const g=m.get(String(pr.id))||{jid:String(pr.id),months:{}};
         g.ms=true; g.months[k]=(g.months[k]||0)+v; m.set(String(pr.id),g); }); });
@@ -2482,15 +2524,37 @@ function renderTargets(){
     + (tgOpen.has("pipe:"+b)? pipe.perDeal.filter(d=>d.bucket===b).sort((x,z)=>z.total-x.total)
         .map(d=>dealRow(`<span class="badge crm">CRM</span> ${esc(d.name)}<div class="muted" style="font-size:11px">${esc(d.client||"—")} · ${d.prob}% probability</div>`, W?d.monthsW:d.months)).join("") : "")
   ).join("");
+  // Target row: in the company view it expands into one editable row per
+  // practice; practice rows sum into each month's total, and the legacy
+  // company-level entry covers months with no practice rows yet.
+  const tgtOpen=!dept&&tgOpen.has("tgt");
+  const tgtRowHtml=`<tr class="grp${tgtOpen?" open":""}"><td class="lbl"${!dept?` data-tg="tgt" style="cursor:pointer" title="Expand to enter targets per practice"`:""}>`+
+    (!dept?`<span class="tw">${chev()}</span>`:"")+
+    `Target${dept? ` <span class="muted">· ${dept==="__none__"?"Unassigned has no practice target":esc(deptName)}</span>` : (Object.keys(dT).length? ` <span class="muted">· sum of practices</span>`:"")}`+
+    `</td>`+withYearCols(tgtCells,tgtY)+`<td class="mcelln col-tot"><span class="h">${money0(totT)}</span></td></tr>`;
+  const tgtDrill=tgtOpen? practiceList.map(d=>{
+    const mm=dT[d]||{};
+    const cells=MONTHS.map(m=> canT? tgtInput(mm[m.key],m.key,d,m.label)
+      : `<td class="mcelln"><span class="h">${mm[m.key]!=null?money0(Number(mm[m.key])||0):"·"}</span></td>`);
+    const y=YIDX.map(ix=>`<td class="mcelln col-tot"><span class="h">${money0(sumIdx(MKEYS.map(k=>Number(mm[k])||0),ix))}</span></td>`);
+    return `<tr class="lvl2"><td class="lbl lvl2i">${esc(d)}</td>`+withYearCols(cells,y)+
+      `<td class="mcelln col-tot"><span class="h">${money0(MKEYS.reduce((s,k)=>s+(Number(mm[k])||0),0))}</span></td></tr>`;
+  }).join("")+(Object.keys(state.targets||{}).length? (()=>{
+    const cells=MONTHS.map(m=>{ const v=state.targets[m.key]; const ignored=monthPr(m.key).length>0&&v!=null;
+      return `<td class="mcelln"${ignored?` title="${m.label}: ignored — this month uses the practice sum"`:""}><span class="h"${ignored?` style="text-decoration:line-through;opacity:.55"`:""}>${v!=null?money0(Number(v)||0):"·"}</span></td>`; });
+    const y=YIDX.map(()=>`<td class="mcelln col-tot"></td>`);
+    return `<tr class="lvl2"><td class="lbl lvl2i"><span class="muted">Company-level entry <span style="font-weight:400">· used only for months with no practice targets</span></span></td>`+withYearCols(cells,y)+`<td class="mcelln col-tot"></td></tr>`;
+  })():"") : "";
   document.getElementById("viewRoot").innerHTML=
-    `<div class="panel"><div class="panel-hd"><div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap"><h2>Revenue vs target</h2>`+
+    `<div class="panel"><div class="panel-hd"><div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap"><h2>Revenue vs target${dept?` · ${esc(deptName)}`:""}</h2>`+
     `<div class="seg" role="group" aria-label="Pipeline basis">`+
       `<button type="button" data-pipemode="full" aria-pressed="${PIPE_MODE!=="weighted"}">Full pipeline</button>`+
       `<button type="button" data-pipemode="weighted" aria-pressed="${PIPE_MODE==="weighted"}" title="Each deal's spread × its Odoo probability">Weighted</button>`+
     `</div></div>`+
-    `<span class="hint">company-wide (people filters don't apply) · plan revenue = actual billable revenue for closed months, forecast hours × rates + the milestone schedule forward · pipeline = Odoo expected revenue of OPEN deals not yet forecasted in the plan, spread over the projected months from the expected start date (mid-month starts prorated by day) · targets are shared — ${ME&&ME.canTarget?"type into the target row to set them":"maintained by Tim Harris"} · on plan = ≥ 95% of target</span></div>`+
+    `<span class="hint">${dept? `scoped to <b>${esc(deptName)}</b> — plan revenue follows each person's department, milestone projects the practice staffing them most, pipeline the deal's practice tag${dept==="__none__"?" (deals with NO practice tag)":""}`
+      : "company-wide — pick a department above to scope to one practice"} (the people filter doesn't apply here) · plan revenue = actual billable revenue for closed months, forecast hours × rates + the milestone schedule forward · pipeline = Odoo expected revenue of OPEN deals not yet forecasted in the plan, spread over the projected months from the expected start date (mid-month starts prorated by day) · targets are shared — ${ME&&ME.canTarget?(dept?"type into the target row to set this practice's":"expand the Target row to enter per practice"):"maintained by Tim Harris"} · on plan = ≥ 95% of target${dept&&dept!=="__none__"?" · open deals missing a practice tag are listed on Mismatches":""}</span></div>`+
     `<div class="scroll"><table class="pivot">${pivotHead("Revenue")}<tbody>`+
-    row("Target",tgtCells,tgtY,money0(totT),"grp")+
+    tgtRowHtml+tgtDrill+
     moneyRow("Plan revenue",k=>revs[k],"grp")+
     toggleRow("prj",`<span class="muted">· Projects <span style="font-weight:400">(${prjList.length})</span></span>`,k=>split[k].prj)+
     prjDrill+
@@ -2593,9 +2657,22 @@ function renderCrmCheck(){
   `</tr>`).join("");
   const sec=(title,count)=>`<div style="padding:12px 16px 2px"><h3 style="font-size:13px">${title} <span class="muted" style="font-weight:400;font-size:11.5px">· ${count} flagged</span></h3></div>`;
 
+  // ---- open pipeline deals with no practice tag: invisible to every
+  //      practice-filtered Revenue vs Target view until tagged in Odoo.
+  const money0=n=>"$"+Math.round(n).toLocaleString();
+  const noTag=CRM_PROJECTS.filter(p=>!p.needsProject && !oppPractice(p))
+    .filter(p=> !q || p.name.toLowerCase().includes(q) || (p.client||"").toLowerCase().includes(q))
+    .sort((a,b)=>(b.expectedRevenue||0)-(a.expectedRevenue||0)||a.name.localeCompare(b.name));
+  const noTagBody=noTag.map(p=>`<tr>`+
+    `<td class="lbl"><span class="badge crm">CRM</span> ${esc(p.name)}<div class="muted" style="font-size:11px">${esc(p.client||"—")}${p.stage?" · "+esc(p.stage):""}</div></td>`+
+    `<td style="text-align:left"><span class="badge np">No practice tag</span></td>`+
+    `<td style="text-align:left" class="muted">${(p.tags||[]).length?esc((p.tags||[]).join(", ")):"—"}</td>`+
+    `<td class="mcelln col-tot">${p.expectedRevenue?money0(p.expectedRevenue):"—"}</td>`+
+  `</tr>`).join("");
+
   document.getElementById("viewRoot").innerHTML=
     `<div class="panel"><div class="panel-hd"><h2>Mismatches</h2>`+
-    `<span class="hint">closed opportunities awaiting their move to a project · CRM window checks (forecast vs opportunity start/length, missing forecasts) · forecast line items with no bill rate${ME&&ME.canCost?" · people without a cost card":""}</span></div>`+
+    `<span class="hint">closed opportunities awaiting their move to a project · open deals missing a practice tag · CRM window checks (forecast vs opportunity start/length, missing forecasts) · forecast line items with no bill rate${ME&&ME.canCost?" · people without a cost card":""}</span></div>`+
     sec("Closed opportunities · not yet moved to a project",awaiting.length)+
     (awaiting.length?
       `<div class="scroll"><table class="pivot"><thead><tr><th class="lbl">Opportunity</th><th style="text-align:left">Flag</th>`+
@@ -2603,6 +2680,13 @@ function renderCrmCheck(){
       `<tbody>${awBody}</tbody></table></div>`+
       `<div class="legend"><span>These deals closed in Odoo (won, or closed in a way the sync couldn't call) while still carrying forecast. Nothing moves automatically: pick the delivery project and map it — hours, bill rates and proposed-hire notes all move, past months included. Lost deals don't appear here; the sync removes their forecast itself.</span></div>`
       :`<div class="muted" style="padding:6px 16px 14px;font-size:12.5px">None — every closed opportunity's forecast has been moved to its delivery project (lost deals are cleared by the sync automatically).</div>`)+
+    sec("Open deals missing a practice tag",noTag.length)+
+    (noTag.length?
+      `<div class="scroll"><table class="pivot"><thead><tr><th class="lbl">Opportunity</th><th style="text-align:left">Flag</th>`+
+      `<th style="text-align:left">Tags on the deal</th><th class="col-tot">Expected revenue</th></tr></thead>`+
+      `<tbody>${noTagBody}</tbody></table></div>`+
+      `<div class="legend"><span>These open deals carry none of the practice tags (${Object.keys(TAG_PRACTICE).map(t=>t.replace(/\b\w/g,c=>c.toUpperCase())).join(" · ")}), so they never appear when Revenue vs Target is filtered to a practice. Add the tag on the opportunity in Odoo and run Sync Odoo.</span></div>`
+      :`<div class="muted" style="padding:6px 16px 14px;font-size:12.5px">None — every open deal carries a practice tag.</div>`)+
     sec("CRM window checks",rows.length)+
     (rows.length?
       `<div class="scroll"><table class="pivot"><thead><tr><th class="lbl">Opportunity</th><th style="text-align:left">Flags</th>`+
@@ -2646,8 +2730,11 @@ function render(){
   // PEOPLE whose hours are counted, while their search box filters projects).
   const personFilters = VIEW!=="crmCheck";
   const personSearch = VIEW!=="byProj" && VIEW!=="byCust" && VIEW!=="crmCheck" && VIEW!=="projMargin" && VIEW!=="changes";
+  // Revenue vs Target scopes by PRACTICE only: the department dropdown stays
+  // (it picks the practice), the people-type filter and search don't apply.
   document.getElementById("fDept").style.display = personFilters? "":"none";
-  document.getElementById("fType").style.display = personFilters? "":"none";
+  document.getElementById("fType").style.display = (personFilters && VIEW!=="targets")? "":"none";
+  document.getElementById("fSearch").style.display = VIEW==="targets"? "none":"";
   document.getElementById("fSearch").placeholder = personSearch ? "Search name / role…"
     : (VIEW==="byCust" ? "Search customer / project…" : VIEW==="changes" ? "Search project / person…" : "Search project / client…");
   if(VIEW==="allocate") renderAllocate();
@@ -3429,12 +3516,14 @@ document.getElementById("viewRoot").addEventListener("change",e=>{
     if(!state.alloc[pid]) state.alloc[pid]={}; if(!state.alloc[pid][projid]) state.alloc[pid][projid]={};
     /*saved via API*/ keepScroll(renderAllocate); // keep this person open, stay where we were
   }
-  if(el.dataset.tgt!==undefined){ // company monthly revenue target (TARGET_UPNS only)
+  if(el.dataset.tgt!==undefined){ // monthly revenue target (TARGET_UPNS only); data-tgtdept = per-practice row
     if(!ME||!ME.canTarget) return;
-    const k=el.dataset.tgt;
+    const k=el.dataset.tgt, d=el.dataset.tgtdept||null;
     const v=el.value===""? null : Math.max(0,Number(el.value)||0);
-    if(v===null) delete state.targets[k]; else state.targets[k]=v;
-    api("PUT","/api/target",{month:k,amount:v})
+    if(d){ const mm=state.targetsDept[d]=state.targetsDept[d]||{};
+      if(v===null){ delete mm[k]; if(!Object.keys(mm).length) delete state.targetsDept[d]; } else mm[k]=v; }
+    else { if(v===null) delete state.targets[k]; else state.targets[k]=v; }
+    api("PUT","/api/target",{month:k,amount:v,...(d?{dept:d}:{})})
       .then(()=>{ status("Saved"); keepScroll(renderTargets); })
       .catch(e=>{ toast("Target not saved: "+e.message); bootstrap(); });
     return;
@@ -4446,6 +4535,7 @@ async function bootstrap(){
   state.proposed={};
   (plan.proposed||[]).forEach(p=>{ state.proposed[`${fromResKey(p.resourceKey)}|${fromTgtKey(p.targetKey)}`]=p.name; });
   state.targets={}; (plan.targets||[]).forEach(t=>{ state.targets[t.month]=t.amount; });
+  state.targetsDept={}; (plan.targetsDept||[]).forEach(t=>{ (state.targetsDept[t.dept]=state.targetsDept[t.dept]||{})[t.month]=t.amount; });
   // The API returns remembered import mappings keyed by import_map.kind — 'person'
   // and 'project' (singular). The UI works in 'people'/'projects' (plural), so map
   // them here; without this state.importMap.people is undefined and the import

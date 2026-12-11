@@ -273,6 +273,19 @@ CREATE TABLE IF NOT EXISTS revenue_target (
   updated_at TEXT NOT NULL
 );
 
+-- Per-practice (department) monthly revenue targets. When any practice rows
+-- exist for a month, the company total for that month is their SUM and the
+-- legacy revenue_target row above is ignored; months without practice rows
+-- keep showing the legacy company-level amount.
+CREATE TABLE IF NOT EXISTS revenue_target_dept (
+  month      TEXT NOT NULL,             -- 'YYYY-MM-01'
+  dept       TEXT NOT NULL,             -- Odoo department (practice) name
+  amount     REAL NOT NULL,
+  updated_by TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY (month, dept)
+);
+
 CREATE TABLE IF NOT EXISTS sync_state (
   source    TEXT PRIMARY KEY,
   synced_at TEXT NOT NULL,
