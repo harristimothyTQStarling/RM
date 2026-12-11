@@ -272,8 +272,9 @@
   .a-inputs .dcell{border-left:1px solid var(--line);background:var(--surface-3);color:var(--muted);font-style:italic;
     display:flex;align-items:center;justify-content:center;font-size:11.5px;font-variant-numeric:tabular-nums;padding:6px 2px;overflow:hidden;white-space:nowrap;}
   /* sticky per-month totals row at the bottom of the Allocate grids */
-  .grid-totrow{position:sticky;bottom:0;z-index:6;}
-  .grid-totrow .p-head{background:var(--surface-2);border-top:2px solid var(--line-strong);}
+  /* Totals live at the TOP of every grid, inside the sticky header shelf. */
+  .totshelf{position:sticky;top:0;z-index:6;border-bottom:2px solid var(--line-strong);}
+  .grid-totrow .p-head{background:var(--surface-2);}
   .grid-totrow .p-ident,.grid-totrow .mcell{background:var(--surface-2);}
   .grid-totrow .mcell .h{font-weight:700;}
   .grid-totrow .p-ident{font-size:11px;text-transform:uppercase;letter-spacing:.05em;color:var(--muted);font-weight:650;align-items:center;}
@@ -303,8 +304,8 @@
   table.pivot thead th{position:sticky;top:0;background:var(--surface-2);z-index:3;font-size:10.5px;text-transform:uppercase;letter-spacing:.04em;color:var(--muted);font-weight:600;}
   table.pivot th.lbl,table.pivot td.lbl{text-align:left;position:sticky;left:0;background:var(--surface);z-index:2;border-right:1px solid var(--line);min-width:210px;}
   table.pivot thead th.lbl{z-index:4;background:var(--surface-2);}
-  table.pivot tbody tr:hover td{background:var(--surface-2);}
-  table.pivot tbody tr:hover td.lbl{background:var(--surface-2);}
+  table.pivot tbody:not(.totals) tr:hover td{background:var(--surface-2);}
+  table.pivot tbody:not(.totals) tr:hover td.lbl{background:var(--surface-2);}
   table.pivot td.mcelln{font-variant-numeric:tabular-nums;font-weight:560;line-height:1.2;}
   table.pivot td.mcelln .h{display:block;font-weight:640;}
   table.pivot td.mcelln .pct{display:block;font-size:9.5px;font-weight:500;opacity:.72;letter-spacing:.01em;white-space:nowrap;}
@@ -330,11 +331,14 @@
   .kdlt.down{color:var(--u-over-ink);}
   table.pivot tr.grp td{background:var(--surface-3);font-weight:680;color:var(--ink);text-transform:uppercase;font-size:10.5px;letter-spacing:.05em;}
   table.pivot tr.grp td.lbl{background:var(--surface-3);}
-  table.pivot tfoot td{background:var(--surface-2);font-weight:620;}
-  table.pivot tfoot td.lbl{background:var(--surface-2);}
-  table.pivot tfoot tr:first-child td{border-top:2px solid var(--line-strong);}
-  table.pivot tfoot tr.grand td{font-weight:700;border-top:1px solid var(--line-strong);background:var(--surface-3);}
-  table.pivot tfoot tr.grand td.lbl{background:var(--surface-3);}
+  /* Pivot totals render as a tbody.totals block ABOVE the data rows (a real
+     tfoot is always drawn at the bottom of a table, wherever it sits in the
+     markup, so the block is a tbody). */
+  table.pivot tbody.totals td{background:var(--surface-2);font-weight:620;}
+  table.pivot tbody.totals td.lbl{background:var(--surface-2);}
+  table.pivot tbody.totals tr:last-child td{border-bottom:2px solid var(--line-strong);}
+  table.pivot tbody.totals tr.grand td{font-weight:700;border-top:1px solid var(--line-strong);background:var(--surface-3);}
+  table.pivot tbody.totals tr.grand td.lbl{background:var(--surface-3);}
   .col-tot{border-left:1px solid var(--line-strong)!important;font-weight:680;}
   .pill{display:inline-block;padding:1px 6px;border-radius:5px;font-size:11px;font-weight:640;font-variant-numeric:tabular-nums;}
   .subrow td.lbl{padding-left:30px;font-weight:400;color:var(--ink-2);}
@@ -1237,16 +1241,19 @@ function renderAllocate(){
     `<button class="btn" id="btnBulk" style="padding:5px 11px"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg> Bulk allocate</button></div>`+
     `<span class="hint">Click a person to expand · ${boundaryLabel()} · saved automatically${isD()?" · <b>$ view</b>: totals are hours × per-project bill rate; inputs stay hours":""}</span></div>`+
     `<div class="scroll"><div style="min-width:900px">`;
-  // sticky month header aligned to grid (offset by name column)
-  html+=`<div style="display:grid;grid-template-columns:var(--namecol) 1fr;position:sticky;top:0;z-index:5">`+
+  // Sticky header shelf: month labels + the totals rows, pinned at the TOP of
+  // the grid together so the summary stays visible while scrolling the people.
+  html+=`<div class="totshelf">`+
+    `<div style="display:grid;grid-template-columns:var(--namecol) 1fr">`+
     `<div class="p-ident" style="background:var(--surface-2);font-size:11px;text-transform:uppercase;letter-spacing:.05em;color:var(--muted);font-weight:600;align-items:center">Name · role</div>`+
     monthHeadRow()+`</div>`;
-  if(!ppl.length) html+=`<div class="empty-body" style="padding:24px">No people match the current filters.</div>`;
-  ppl.forEach(p=>{ html+=personRow(p); });
   if(ppl.length){ const t=allocTotals(ppl); html+=totalsRowHtml(`Total · ${pplCountLabel(ppl)}`, t.perMonth, t.grand);
     const av=availTotals(ppl);
     html+=availRowHtml(`Available hours · ${pplCountLabel(ppl)}`, av);
     html+=utilRowHtml(t.perMonth.map(x=>x.h), av); }
+  html+=`</div>`;
+  if(!ppl.length) html+=`<div class="empty-body" style="padding:24px">No people match the current filters.</div>`;
+  ppl.forEach(p=>{ html+=personRow(p); });
   html+=`</div></div>`;
   html+=legend();
   html+=`</div>`;
@@ -1460,16 +1467,18 @@ function renderByEmp(){
     withYearCols(colTot.map((t,i)=>`<td class="mcelln"><span class="h">${utilPctTxt(t,colCap[i])}</span></td>`),
                  YIDX.map(ix=>`<td class="mcelln col-tot"><span class="h">${utilPctTxt(sumIdx(colTot,ix),sumIdx(colCap,ix))}</span></td>`))+
     `<td class="mcelln col-tot"><span class="h">${utilPctTxt(grand,grandCap)}</span></td></tr>`;
-  const foot=`<tfoot>`+
+  // Totals sit at the TOP of the table (a tbody before the data; a real tfoot
+  // always renders at the bottom regardless of markup position).
+  const foot=`<tbody class="totals">`+
     (acc.employee.n? footRow(`Employees <span class="muted">· ${acc.employee.n}</span>`,acc.employee):"")+
     (acc.contractor.n? footRow(`Contractors <span class="muted">· ${acc.contractor.n}</span>`,acc.contractor):"")+
     (acc.tbh.n? footRow(`To be assigned <span class="muted">· ${acc.tbh.n}</span>`,acc.tbh):"")+
     footRow("All shown",{t:colTot,c:colCap,d:colD,g:grand,gc:grandCap,gd:grandD},"grand")+
     availFoot+
-    `</tfoot>`;
+    `</tbody>`;
   document.getElementById("viewRoot").innerHTML=
     `<div class="panel"><div class="panel-hd"><h2>Allocated ${isD()?"dollars":"hours"} by employee × month</h2><span class="hint">utilization % first, then ${isD()?"dollars (hours × per-project bill rate)":"hours"}, then the change vs. the prior month · shaded vs. capacity · ${ppl.length} people</span></div>`+
-    `<div class="scroll"><table class="pivot">${pivotHead("Employee")}<tbody>${body}</tbody>${foot}</table></div>${legend()}</div>`;
+    `<div class="scroll"><table class="pivot">${pivotHead("Employee")}${foot}<tbody>${body}</tbody></table></div>${legend()}</div>`;
 }
 
 /* ============================ PIVOT: BY ROLE ============================ */
@@ -1528,7 +1537,7 @@ function renderByRole(){
     });
   });
   let fpu=null;
-  const foot=`<tfoot><tr class="grand"><td class="lbl">All roles</td>`+
+  const foot=`<tbody class="totals"><tr class="grand"><td class="lbl">All roles</td>`+
     withYearCols(
       colTot.map((t,i)=>{ const cell=hpCell(t,colCap[i],"","",fpu,colD[i]); fpu=utilPct(t,colCap[i]); return cell; }),
       YIDX.map(ix=>hpCell(sumIdx(colTot,ix),sumIdx(colCap,ix),"","col-tot",null,sumIdx(colD,ix))))+
@@ -1540,11 +1549,11 @@ function renderByRole(){
     `<tr><td class="lbl" style="color:var(--muted)">Utilization</td>`+
     withYearCols(colTot.map((t,i)=>`<td class="mcelln"><span class="h">${utilPctTxt(t,colCap[i])}</span></td>`),
                  YIDX.map(ix=>`<td class="mcelln col-tot"><span class="h">${utilPctTxt(sumIdx(colTot,ix),sumIdx(colCap,ix))}</span></td>`))+
-    `<td class="mcelln col-tot"><span class="h">${utilPctTxt(grand,grandCap)}</span></td></tr></tfoot>`;
+    `<td class="mcelln col-tot"><span class="h">${utilPctTxt(grand,grandCap)}</span></td></tr></tbody>`;
   document.getElementById("viewRoot").innerHTML=
     `<div class="panel"><div class="panel-hd"><h2>Allocated ${isD()?"dollars":"hours"} by role × month</h2>`+
     `<span class="hint">roles rolled up across all practices · click a role to drill into practices, then into people</span></div>`+
-    `<div class="scroll"><table class="pivot">${pivotHead("Role")}<tbody>${body}</tbody>${foot}</table></div>${legend()}</div>`;
+    `<div class="scroll"><table class="pivot">${pivotHead("Role")}${foot}<tbody>${body}</tbody></table></div>${legend()}</div>`;
 }
 
 /* ============================ PIVOT: BY PROJECT ============================ */
@@ -1586,15 +1595,17 @@ function renderByProj(){
     `<button class="btn" id="btnBulk" style="padding:5px 11px"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg> Bulk allocate</button></div>`+
     `<span class="hint">${nPrj} PRJ (Odoo) · ${nCrm} CRM (pipeline) · click a project to add resources and allocate hours</span></div>`+
     `<div class="scroll"><div style="min-width:900px">`;
-  html+=`<div style="display:grid;grid-template-columns:var(--namecol) 1fr;position:sticky;top:0;z-index:5">`+
+  html+=`<div class="totshelf">`+
+    `<div style="display:grid;grid-template-columns:var(--namecol) 1fr">`+
     `<div class="p-ident" style="background:var(--surface-2);font-size:11px;text-transform:uppercase;letter-spacing:.05em;color:var(--muted);font-weight:600;align-items:center">Project · client</div>`+
     monthHeadRow()+`</div>`;
-  if(!projs.length) html+=`<div class="empty-body" style="padding:24px">No projects match the search.</div>`;
-  projs.forEach(pr=>{ html+=projectRow(pr); });
   if(projs.length){ const t=projTotals(projs); html+=totalsRowHtml(`Total · ${projs.length} projects`, t.perMonth, t.grand);
     const cap=allPeople().filter(passDeptType), av=availTotals(cap);
     html+=availRowHtml(`Available hours · ${pplCountLabel(cap)}${deptTypeActive()?" (filtered)":""}`, av);
     html+=utilRowHtml(t.perMonth.map(x=>x.h), av); }
+  html+=`</div>`;
+  if(!projs.length) html+=`<div class="empty-body" style="padding:24px">No projects match the search.</div>`;
+  projs.forEach(pr=>{ html+=projectRow(pr); });
   html+=`</div></div></div>`;
   document.getElementById("viewRoot").innerHTML=html;
 }
@@ -1762,7 +1773,7 @@ function renderByCust(){
   // Hours tally for the utilization row — colTot holds DOLLARS in $ view, and
   // utilization is always hours ÷ hours.
   const colHrs=MKEYS.map(k=>rows.reduce((s,r)=>s+r.projs.reduce((s2,pr)=>s2+projMonthTotal(pr.id,k),0),0));
-  const foot=`<tfoot><tr><td class="lbl">All customers</td>`+
+  const foot=`<tbody class="totals"><tr><td class="lbl">All customers</td>`+
     withYearCols(
       colTot.map(t=>`<td class="mcelln">${fV0(t)}</td>`),
       YIDX.map(ix=>`<td class="mcelln col-tot">${fV0(sumIdx(colTot,ix))}</td>`))+
@@ -1774,11 +1785,11 @@ function renderByCust(){
     `<tr><td class="lbl" style="color:var(--muted)">Utilization</td>`+
     withYearCols(colHrs.map((h,i)=>`<td class="mcelln"><span class="h">${utilPctTxt(h,colCapC[i])}</span></td>`),
                  YIDX.map(ix=>`<td class="mcelln col-tot"><span class="h">${utilPctTxt(sumIdx(colHrs,ix),sumIdx(colCapC,ix))}</span></td>`))+
-    `<td class="mcelln col-tot"><span class="h">${utilPctTxt(colHrs.reduce((a,b)=>a+b,0),colCapC.reduce((a,b)=>a+b,0))}</span></td></tr></tfoot>`;
+    `<td class="mcelln col-tot"><span class="h">${utilPctTxt(colHrs.reduce((a,b)=>a+b,0),colCapC.reduce((a,b)=>a+b,0))}</span></td></tr></tbody>`;
   document.getElementById("viewRoot").innerHTML=
     `<div class="panel"><div class="panel-hd"><h2>Allocated ${isD()?"dollars":"hours"} by customer × month</h2>`+
     `<span class="hint">${rows.length} customers · click one to drill into its PRJ projects and CRM opportunities</span></div>`+
-    `<div class="scroll"><table class="pivot">${pivotHead("Customer")}<tbody>${body}</tbody>${foot}</table></div></div>`;
+    `<div class="scroll"><table class="pivot">${pivotHead("Customer")}${foot}<tbody>${body}</tbody></table></div></div>`;
 }
 
 /* ============================ HIRING / TBH ============================ */
@@ -2253,10 +2264,10 @@ function renderVariance(){
   };
   // summary totals cover closed months only — the MTD column is display-only
   const totF=VMs.reduce((s,m,i)=>s+(isMTD(m)?0:colF[i]),0), totA=VMs.reduce((s,m,i)=>s+(isMTD(m)?0:colA[i]),0);
-  const foot=`<tfoot>`+
+  const foot=`<tbody class="totals">`+
     (acc.employee.n? footRow(`Employees <span class="muted">· ${acc.employee.n}</span>`,acc.employee.f,acc.employee.a,"",acc.employee.mf,acc.employee.ma):"")+
     (acc.contractor.n? footRow(`Contractors <span class="muted">· ${acc.contractor.n}</span>`,acc.contractor.f,acc.contractor.a,"",acc.contractor.mf,acc.contractor.ma):"")+
-    footRow("All shown",totF,totA,"grand",colF,colA)+`</tfoot>`;
+    footRow("All shown",totF,totA,"grand",colF,colA)+`</tbody>`;
   const shownClosed=VMs.filter(m=>!isMTD(m));
   const range=shownClosed.length? shownClosed[0].label+"–"+shownClosed[shownClosed.length-1].label : "none closed in range";
   const hasMtd=VMs.some(isMTD);
@@ -2264,7 +2275,7 @@ function renderVariance(){
     `<div class="panel"><div class="panel-hd"><div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap"><h2>Forecast vs actual variance</h2>${vfCtl}</div>`+
     `<span class="hint">closed months (${range})${hasMtd?` + <b>${MTD_MONTH.label} month-to-date</b> (projected from timesheet weeks due — Mondays; excluded from totals)`:""} · <b>Fcst</b> = retained forecast · <b>Act</b> = Odoo actual with actual − forecast beneath · showing <b>${isD()?"dollars":"hours"}</b> (the Hours/$ toggle top-left switches${isD()?" — forecast valued at pair rates, actuals are billable revenue":""}) · ${ppl.length} people · click a person to drill into their projects</span></div>`+
     varDigest+
-    `<div class="scroll"><table class="pivot">${head}<tbody>${body}</tbody>${foot}</table></div>`+
+    `<div class="scroll"><table class="pivot">${head}${foot}<tbody>${body}</tbody></table></div>`+
     `<div class="legend"><span>Variance = Actual − Forecast</span>`+
     `<span class="sw"><span class="box v-on"></span>on plan (±5%)</span>`+
     `<span class="sw"><span class="box v-over"></span>over plan (actual &gt; forecast)</span>`+
@@ -2798,11 +2809,11 @@ function renderCosting(){
     const gr=a.rev.reduce((s,x)=>s+x,0), gc=a.cost.reduce((s,x)=>s+x,0);
     return `<tr class="${cls||""}"><td class="lbl">${label}</td>`+withYearCols(tds,ytds)+`${costCell(gr,gc,"","col-tot")}</tr>`;
   };
-  const foot=`<tfoot>`+
+  const foot=`<tbody class="totals">`+
     (acc.employee.n?footRow(`Employees <span class="muted">· ${acc.employee.n}</span>`,acc.employee):"")+
     (acc.contractor.n?footRow(`Contractors <span class="muted">· ${acc.contractor.n}</span>`,acc.contractor):"")+
     (acc.tbh.n?footRow(`To be assigned <span class="muted">· ${acc.tbh.n} — projected costs where entered</span>`,acc.tbh):"")+
-    footRow(`Team total${acc.tbh.n?" <span class='muted'>· incl. TBA</span>":""}`,acc.team,"grand")+`</tfoot>`;
+    footRow(`Team total${acc.tbh.n?" <span class='muted'>· incl. TBA</span>":""}`,acc.team,"grand")+`</tbody>`;
   const note=`<div class="legend" style="margin-top:6px"><span>`+
     (COST.rates.size? `${COST.rates.size} ${COST.rates.size===1?"person has":"people have"} a cost rate. `
                     : `<b>No cost data yet.</b> Use Resource costs to enter each person's fully loaded cost. `)+
@@ -2811,7 +2822,7 @@ function renderCosting(){
     `Costs are <b>prorated to the Odoo employment window</b>: nothing before the hire date or after the offboarding date, and the start/end months carry only the employed fraction. Revenue: closed months are actual billable revenue from Odoo; from the current month it is forecast hours × bill rate. `+
     `<b>TBA role pools</b> are included for the practice view: enter each pool's <b>projected cost</b> (salary or hourly) on the Resource costs sheet and margins carry the expected cost of the planned hire; a pool without a card shows revenue only, flattering the team total until it is costed or filled.`+
     `</span></div>`;
-  root.innerHTML=head(`<div class="scroll"><table class="pivot">${pivotHead("Person")}<tbody>${body||`<tr><td class="lbl muted" style="padding:14px">No people with cost or revenue match the current filters.</td></tr>`}</tbody>${foot}</table></div>${note}`);
+  root.innerHTML=head(`<div class="scroll"><table class="pivot">${pivotHead("Person")}${foot}<tbody>${body||`<tr><td class="lbl muted" style="padding:14px">No people with cost or revenue match the current filters.</td></tr>`}</tbody></table></div>${note}`);
 }
 
 /* ============================ PROJECT MARGIN ============================ */
@@ -2911,15 +2922,15 @@ function renderProjMargin(){
         withYearCols(ptds,pytds)+pmCell(x.rev.reduce((a,b)=>a+b,0),x.cost.reduce((a,b)=>a+b,0),"col-tot",x.missing)+`</tr>`;
     });
   });
-  const foot=`<tfoot><tr class="grand"><td class="lbl">All projects</td>`+
+  const foot=`<tbody class="totals"><tr class="grand"><td class="lbl">All projects</td>`+
     withYearCols(MONTHS.map((m,i)=>pmCell(colRev[i],colCost[i],"")),
                  YIDX.map(ix=>pmCell(sumIdx(colRev,ix),sumIdx(colCost,ix),"col-tot")))+
-    pmCell(colRev.reduce((a,b)=>a+b,0),colCost.reduce((a,b)=>a+b,0),"col-tot")+`</tr></tfoot>`;
+    pmCell(colRev.reduce((a,b)=>a+b,0),colCost.reduce((a,b)=>a+b,0),"col-tot")+`</tr></tbody>`;
   const note=`<div class="legend" style="margin-top:6px"><span>`+
     `Cost is <b>1:1 per hour</b>: each person's hours × their <b>hourly</b> cost from the rate card, against the same hours billed (closed months: actual hours &amp; realized revenue from Odoo; open months: forecast hours × pair bill rate). `+
     `⚑ / <b>no cost</b> = hours from someone with no hourly cost on their card — revenue counts, cost counts as $0, so fill their card to make the margin real.`+
     `</span></div>`;
-  root.innerHTML=head(`<div class="scroll"><table class="pivot">${pivotHead("Project")}<tbody>${body||`<tr><td class="lbl muted" style="padding:14px">No projects with hours match the current filters.</td></tr>`}</tbody>${foot}</table></div>${note}`);
+  root.innerHTML=head(`<div class="scroll"><table class="pivot">${pivotHead("Project")}${foot}<tbody>${body||`<tr><td class="lbl muted" style="padding:14px">No projects with hours match the current filters.</td></tr>`}</tbody></table></div>${note}`);
 }
 
 /* ============================ CHANGES (plan history) ============================ */
