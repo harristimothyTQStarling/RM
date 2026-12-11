@@ -379,6 +379,42 @@ async function readExpenses(odoo) {
 }
 
 /**
+ * G&A actuals from Odoo accounting: posted journal-entry lines on the core
+ * G&A accounts, netted (debit - credit) per month. The set deliberately
+ * excludes compensation accounts (the cost cards carry fully loaded people
+ * cost), medical/life insurance (inside those loaded costs), travel &
+ * entertainment (double-counts the hr.expense practice-expense rows) and
+ * advertising/conferences (a separate opex category). Feeds the P&L's G&A
+ * row for closed + current months; future months stay manual plan entries.
+ */
+const GNA_ACCOUNT_CODES = [
+  "6260",          // Staff Training
+  "6285",          // Workers Compensation Insurance
+  "6300",          // Recruitment Costs
+  "6400", "6401", "6404", "6405",   // Professional / Audit / Legal / Filing fees
+  "6500", "6502",  // IT Software and Consumables / Cloud Services
+  "6600", "6606",  // General Expenses / Mobile Phones & Internet
+  "6900", "6910", "6920",           // Insurance / Bad Debt / Bank Charges
+];
+async function readGna(odoo) {
+  const accts = await odoo.searchRead("account.account", [["code", "in", GNA_ACCOUNT_CODES]], ["code"]);
+  const ids = accts.map((a) => a.id);
+  if (!ids.length) return [];
+  const rows = await odoo.searchRead("account.move.line",
+    [["account_id", "in", ids], ["parent_state", "=", "posted"]],
+    ["date", "debit", "credit"]);
+  const agg = new Map();
+  rows.forEach((r) => {
+    if (!r.date) return;
+    const mk = `${String(r.date).slice(0, 7)}-01`;
+    agg.set(mk, (agg.get(mk) || 0) + (Number(r.debit) || 0) - (Number(r.credit) || 0));
+  });
+  return [...agg]
+    .map(([month, amount]) => ({ month, amount: Math.round(amount * 100) / 100 }))
+    .filter((x) => x.amount);
+}
+
+/**
  * Fixed-fee milestone billing: which projects are milestone-billed, and the
  * milestones themselves. A project is milestone-billed when any sale order
  * line backing it (via project.sale_line_id or its tasks' sale_line_id) has
@@ -667,6 +703,10 @@ async function syncAll(db, odoo, { actualsFrom, actualsTo } = {}) {
   // without expense access keeps the cached rows rather than failing the sync.
   try { out.ref_expense = await replaceAll(db, "ref_expense", await readExpenses(odoo), ["id", "month", "dept", "employee", "category", "amount", "state"]); }
   catch (e) { out.ref_expense = `skipped (${e.message})`; }
+  // G&A actuals from accounting feed the P&L's G&A row; same graceful skip
+  // when the API user lacks accounting access.
+  try { out.ref_gna = await replaceAll(db, "ref_gna", await readGna(odoo), ["month", "amount"]); }
+  catch (e) { out.ref_gna = `skipped (${e.message})`; }
   // An opp that is open again is by definition not awaiting a project mapping,
   // so the merge clears the flag; reconcile re-flags closed ones right after.
   out.ref_opportunity = await syncMerge(db, "ref_opportunity", opps.map((o) => ({ ...o, needs_project: 0 })),
@@ -737,6 +777,6 @@ async function runSync(db, odoo) {
 module.exports = {
   Odoo, OdooError, syncAll, runSync, actualsWindow, reconcileClosedCrm,
   readPeople, readProjects, readOpportunities, readOppsByIds, readActuals,
-  readEmploymentDates, readHolidays, readMilestones, readExpenses, backfillNames,
+  readEmploymentDates, readHolidays, readMilestones, readExpenses, readGna, backfillNames,
   shapePeople, m2oName, m2oId,
 };

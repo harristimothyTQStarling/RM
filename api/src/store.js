@@ -126,7 +126,12 @@ async function putTarget(db, user, t) {
  *  amount null/empty clears that (month, category) cell. */
 async function getOpex(db) {
   const rows = await db.all("SELECT month, category, amount FROM opex");
-  return { rows: rows.map((r) => ({ month: String(r.month).slice(0, 7), category: r.category, amount: Number(r.amount) })) };
+  // G&A actuals ride along: synced from Odoo accounting, read-only client-side.
+  const gna = await db.all("SELECT month, amount FROM ref_gna");
+  return {
+    rows: rows.map((r) => ({ month: String(r.month).slice(0, 7), category: r.category, amount: Number(r.amount) })),
+    gna: gna.map((r) => ({ month: String(r.month).slice(0, 7), amount: Number(r.amount) })),
+  };
 }
 async function putOpex(db, user, t) {
   const month = monthKey(t.month);

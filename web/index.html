@@ -2741,7 +2741,7 @@ function renderCrmCheck(){
    operating expenses entered on this tab = operating income. The department
    dropdown scopes revenue, people cost and the practice target; opex stays
    company-level and shows only unfiltered. */
-const PNL={ opex:null, exp:null, expOpen:false, loading:false, err:null, extraCats:[] };
+const PNL={ opex:null, exp:null, gna:{}, expOpen:false, loading:false, err:null, extraCats:[] };
 const OPEX_DEFAULT_CATS=["G&A","Software & tools","Facilities","Sales & Marketing"];
 async function loadOpex(force){
   if(PNL.loading || (PNL.opex && PNL.exp && !force)) return;
@@ -2750,6 +2750,9 @@ async function loadOpex(force){
     const [r,ex]=await Promise.all([api("GET","/api/opex"), api("GET","/api/expenses")]);
     PNL.opex={};
     (r.rows||[]).forEach(x=>{ (PNL.opex[x.category]=PNL.opex[x.category]||{})[x.month]=Number(x.amount); });
+    // G&A actuals from Odoo accounting (core G&A accounts, posted, net/month).
+    PNL.gna={};
+    (r.gna||[]).forEach(x=>{ PNL.gna[x.month]=Number(x.amount); });
     // Odoo employee expenses, month x practice (approved onward).
     PNL.exp={};
     (ex.rows||[]).forEach(x=>{ const d=x.dept||""; (PNL.exp[d]=PNL.exp[d]||{})[x.month]=(PNL.exp[d][x.month]||0)+Number(x.amount); });
@@ -2766,7 +2769,7 @@ function renderPnl(){
   const dept=F.dept!=="all"? F.dept : null;
   const deptName=dept==="__none__"? "Unassigned" : dept;
   const head=(bodyHtml)=>`<div class="panel"><div class="panel-hd"><div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap"><h2 style="white-space:nowrap">P&amp;L report${dept?` · ${esc(deptName)}`:""}</h2></div>`+
-    `<span class="hint">revenue = actual billable for closed months, forecast × rates + milestone schedules forward · people cost = fully loaded cost cards (Employee Margin basis, projected TBA included) · practice expenses = Odoo expense reports (approved onward) in the month they were incurred — actuals only, open months show none · pipeline is Odoo-probability-weighted upside, shown above the line but excluded from margin · opex is company-level, entered here · targets come from Revenue vs Target</span></div>${bodyHtml}</div>`;
+    `<span class="hint">revenue = actual billable for closed months, forecast × rates + milestone schedules forward · people cost = fully loaded cost cards (Employee Margin basis, projected TBA included) · practice expenses = Odoo expense reports (approved onward) in the month they were incurred — actuals only, open months show none · pipeline is Odoo-probability-weighted upside, shown above the line but excluded from margin · opex is company-level: G&A is synced from Odoo accounting through the current month then manual plan forward, other categories are entered here · targets come from Revenue vs Target</span></div>${bodyHtml}</div>`;
   if(COST.err||PNL.err){ root.innerHTML=head(`<div style="padding:18px"><p>⚠ ${esc(COST.err||PNL.err)}</p></div>`); return; }
   if(!COST.rates||!PNL.opex||!PNL.exp){ loadCost(); loadOpex(); root.innerHTML=head(`<div style="padding:18px" class="muted">Loading cost data…</div>`); return; }
 
@@ -2800,8 +2803,12 @@ function renderPnl(){
   const gross=k=>revs[k]-totalCostM(k);
 
   // Company-level opex (hidden when a practice is selected — it has no owner).
+  // G&A is hybrid: closed + current months come from Odoo accounting (synced,
+  // read-only), future months from the manual plan entries.
+  const gnaMonth=k=>MKEYS.indexOf(k)<=CURRENT_MI;
   const opexCats=[...new Set([...OPEX_DEFAULT_CATS, ...Object.keys(PNL.opex), ...PNL.extraCats])];
-  const opexM=k=>opexCats.reduce((s,c)=>s+(Number((PNL.opex[c]||{})[k])||0),0);
+  const opexCatVal=(c,k)=> (c==="G&A" && gnaMonth(k)) ? (PNL.gna[k]||0) : (Number((PNL.opex[c]||{})[k])||0);
+  const opexM=k=>opexCats.reduce((s,c)=>s+opexCatVal(c,k),0);
   const oper=k=>gross(k)-opexM(k);
 
   const money0=n=>(n<0?"−$":"$")+Math.abs(Math.round(n)).toLocaleString();
@@ -2828,9 +2835,14 @@ function renderPnl(){
   const opexInput=(cat,k,val)=>`<td class="mcelln"><input type="text" inputmode="numeric" value="${val!=null?Number(val).toLocaleString():""}" data-opexcat="${esc(cat)}" data-opexmo="${k}" class="tgt-in" title="${esc(cat)} · ${k} — company-level monthly expense; blank clears it"></td>`;
   const opexRow=cat=>{
     const mm=PNL.opex[cat]||{};
-    const cells=MONTHS.map(m=>opexInput(cat,m.key,mm[m.key]));
-    const y=YIDX.map(ix=>`<td class="mcelln col-tot"><span class="h">${money0(sumIdx(MKEYS.map(k=>Number(mm[k])||0),ix))}</span></td>`);
-    return row(esc(cat),cells,y,money0(MKEYS.reduce((s,k)=>s+(Number(mm[k])||0),0)));
+    const hybrid=cat==="G&A";
+    const cells=MONTHS.map(m=> hybrid&&gnaMonth(m.key)
+      ? `<td class="mcelln actual" title="G&A · ${m.label} — synced from Odoo accounting (posted journal lines, core G&A accounts: training, workers comp, recruitment, professional/audit/legal/filing fees, IT & cloud, general, insurance, bad debt, bank charges)"><span class="h">${PNL.gna[m.key]?money0(PNL.gna[m.key]):"·"}</span></td>`
+      : opexInput(cat,m.key,mm[m.key]));
+    const eff=k=>opexCatVal(cat,k);
+    const y=YIDX.map(ix=>`<td class="mcelln col-tot"><span class="h">${money0(sumIdx(MKEYS.map(eff),ix))}</span></td>`);
+    const label=hybrid? `${esc(cat)} <span class="muted" style="font-weight:400">· Odoo actuals → manual plan</span>` : esc(cat);
+    return row(label,cells,y,money0(MKEYS.reduce((s,k)=>s+eff(k),0)));
   };
 
   const n=t=>byType[t].length;

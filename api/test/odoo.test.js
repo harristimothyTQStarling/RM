@@ -214,6 +214,14 @@ test("syncAll caches reference data and scopes actuals to the roster", async () 
       { id: 302, date: "2026-05-20", total_amount: 60, state: "approved", department_id: false, employee_id: [110, "Ken Sousa"], product_id: false },
       { id: 303, date: false, total_amount: 99, state: "paid", department_id: [4, "Risk"], employee_id: [110, "Ken"], product_id: false },  // dateless -> dropped
     ],
+    "account.account": [
+      { id: 60, code: "6400" },   // Professional Fees — in the G&A set
+    ],
+    "account.move.line": [
+      { id: 901, date: "2026-05-02", debit: 1000, credit: 0 },
+      { id: 902, date: "2026-05-20", debit: 250.5, credit: 100 },   // net 150.50
+      { id: 903, date: "2026-06-01", debit: 75, credit: 0 },
+    ],
   };
   const DIRECT = new Set(["name", "active", "job_title", "department_id", "partner_id", "stage_id", "type", "employee_id", "project_id", "date", "unit_amount"]);
   const fakeOdoo = {
@@ -241,7 +249,14 @@ test("syncAll caches reference data and scopes actuals to the roster", async () 
     { employee_id: 155, project_id: 119, month: "2026-04-01", hours: 8 },   // departed person, history kept
   ]);
   const sync = await db.all("SELECT source FROM sync_state ORDER BY source");
-  assert.deepEqual(sync.map((s) => s.source), ["ref_actual", "ref_expense", "ref_holiday", "ref_milestone", "ref_opportunity", "ref_person", "ref_project"]);
+  assert.deepEqual(sync.map((s) => s.source), ["ref_actual", "ref_expense", "ref_gna", "ref_holiday", "ref_milestone", "ref_opportunity", "ref_person", "ref_project"]);
+
+  // G&A: posted journal lines on the core accounts net per month.
+  const gna = await db.all("SELECT month, amount FROM ref_gna ORDER BY month");
+  assert.deepEqual(gna, [
+    { month: "2026-05-01", amount: 1150.5 },
+    { month: "2026-06-01", amount: 75 },
+  ]);
 
   // Expenses: dated lines land with their department label; dateless dropped.
   assert.equal(counts.ref_expense, 2);

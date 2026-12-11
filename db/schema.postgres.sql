@@ -371,6 +371,14 @@ CREATE TABLE IF NOT EXISTS ref_expense (
   state    VARCHAR(32)   NOT NULL DEFAULT ''
 );
 
+-- G&A actuals synced from Odoo accounting (posted journal lines on the core
+-- G&A accounts, netted per month), replaced wholesale on every sync. Feeds
+-- the P&L's G&A row for closed + current months.
+CREATE TABLE IF NOT EXISTS ref_gna (
+  month  DATE PRIMARY KEY,
+  amount NUMERIC(14,2) NOT NULL
+);
+
 -- Monthly operating expenses by category, entered on the P&L Report tab
 -- (PNL_UPNS only). Company-level: the P&L subtracts these from gross margin.
 CREATE TABLE IF NOT EXISTS opex (
