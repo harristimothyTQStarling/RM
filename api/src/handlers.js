@@ -4,7 +4,7 @@
  * Azure Functions and the local dev server are both thin adapters over these,
  * so what runs in CI is what runs in Azure.
  */
-const { getUser, canEdit, canImport, canCost, canCostEdit, canTarget, metricsEnabled, metricsTokenOk } = require("./auth");
+const { getUser, canEdit, canImport, canCost, canCostEdit, canTarget, canPnl, metricsEnabled, metricsTokenOk } = require("./auth");
 const store = require("./store");
 
 const json = (status, body) => ({ status, body });
@@ -46,7 +46,7 @@ async function handle(db, req) {
   const scenario = q.scenario || body.scenario || "baseline";
 
   if (path === "/api/me") {
-    return user ? json(200, { upn: user.upn, roles: user.roles, canEdit: canEdit(user), canImport: canImport(user), canCost: canCost(user), canCostEdit: canCostEdit(user), canTarget: canTarget(user), agentEnabled: require("./agent").enabled() }) : UNAUTH;
+    return user ? json(200, { upn: user.upn, roles: user.roles, canEdit: canEdit(user), canImport: canImport(user), canCost: canCost(user), canCostEdit: canCostEdit(user), canTarget: canTarget(user), canPnl: canPnl(user), agentEnabled: require("./agent").enabled() }) : UNAUTH;
   }
   if (!user) return UNAUTH;
 
@@ -60,7 +60,7 @@ async function handle(db, req) {
   if (method === "GET" && path === "/api/bootstrap") {
     // One round-trip for page load: identity + reference + plan.
     const [reference, plan] = await Promise.all([store.getReference(db), store.getPlan(db, scenario)]);
-    return json(200, { me: { upn: user.upn, name: user.name, canEdit: canEdit(user), canImport: canImport(user), canCost: canCost(user), canCostEdit: canCostEdit(user), canTarget: canTarget(user), agentEnabled: require("./agent").enabled() }, reference, plan });
+    return json(200, { me: { upn: user.upn, name: user.name, canEdit: canEdit(user), canImport: canImport(user), canCost: canCost(user), canCostEdit: canCostEdit(user), canTarget: canTarget(user), canPnl: canPnl(user), agentEnabled: require("./agent").enabled() }, reference, plan });
   }
   if (method === "GET" && path === "/api/audit") {
     const rows = await db.all("SELECT at, actor, entity, entity_key, action, old_value, new_value FROM audit_log ORDER BY at DESC, id DESC LIMIT 200");
@@ -287,6 +287,17 @@ async function handle(db, req) {
       const proj = await db.get("SELECT id FROM ref_project WHERE id = ? AND active = 1 AND billable = 1", [projectId]);
       if (!proj) return json(400, { error: "no such active billable project" });
       return json(200, await store.mapOpportunityToProject(db, user, oppId, projectId));
+    }
+    if (method === "GET" && path === "/api/opex") {
+      // P&L operating expenses — PNL_UPNS only, read included (the P&L tab
+      // itself is restricted, so its data is too).
+      if (!canPnl(user)) return json(403, { error: "P&L access is restricted" });
+      return json(200, await store.getOpex(db));
+    }
+    if (method === "PUT" && path === "/api/opex") {
+      if (!canPnl(user)) return json(403, { error: "P&L access is restricted" });
+      if (!/^\d{4}-\d{2}(-\d{2})?$/.test(String(body.month || ""))) return json(400, { error: "month (YYYY-MM) required" });
+      return json(200, await store.putOpex(db, user, body));
     }
     if (method === "PUT" && path === "/api/target") {
       // Company monthly revenue target for the Revenue vs Target report.

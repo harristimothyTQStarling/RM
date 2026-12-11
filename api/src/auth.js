@@ -112,6 +112,15 @@ function targetUpns() {
 }
 const canTarget = (user) => !!user && targetUpns().includes(String(user.upn || "").toLowerCase());
 
+/** Who may see the P&L Report tab and edit its operating expenses.
+ *  Same idiom: unset -> tim only, empty -> nobody. */
+function pnlUpns() {
+  const raw = process.env.PNL_UPNS;
+  return (raw == null ? "tim@tqstarling.com" : raw)
+    .split(",").map((s) => s.trim().toLowerCase()).filter(Boolean);
+}
+const canPnl = (user) => !!user && pnlUpns().includes(String(user.upn || "").toLowerCase());
+
 /**
  * Machine access to the read-only metrics feed (GET /api/metrics) — a shared
  * secret, entirely separate from the session cookie: another service presents
@@ -137,4 +146,4 @@ function metricsTokenOk(headers = {}) {
   return crypto.timingSafeEqual(h(m[1].trim()), h(expected));
 }
 
-module.exports = { metricsEnabled, metricsTokenOk, getUser, canEdit, canImport, canCost, canCostEdit, canTarget, editorUpns, importerUpns, costingUpns, costingEditUpns, targetUpns, rolesFor, ROLE_EDITOR };
+module.exports = { metricsEnabled, metricsTokenOk, getUser, canEdit, canImport, canCost, canCostEdit, canTarget, canPnl, editorUpns, importerUpns, costingUpns, costingEditUpns, targetUpns, pnlUpns, rolesFor, ROLE_EDITOR };

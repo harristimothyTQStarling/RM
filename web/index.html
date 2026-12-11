@@ -584,6 +584,7 @@
       <button class="tab" role="tab" data-sec="rep" data-view="projMargin" aria-selected="false" id="tabProjMargin" hidden title="Project Margin"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21.21 15.89A10 10 0 1 1 8 2.83"/><path d="M22 12A10 10 0 0 0 12 2v10z"/></svg><span>Project Margin</span></button>
       <button class="tab" role="tab" data-sec="rep" data-view="changes" aria-selected="false" id="tabChanges" hidden title="Changes"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg><span>Changes</span></button>
       <button class="tab" role="tab" data-sec="rep" data-view="targets" aria-selected="false" title="Revenue vs Target"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="6"/><circle cx="12" cy="12" r="2"/></svg><span>Revenue vs Target</span></button>
+      <button class="tab" role="tab" data-sec="rep" data-view="pnl" aria-selected="false" id="tabPnl" hidden title="P&amp;L Report"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3v18h18"/><path d="M7 15l4-6 4 3 5-8"/></svg><span>P&amp;L Report</span></button>
     </nav>
     <div class="maincol">
       <div class="barrow">
@@ -1449,7 +1450,7 @@ function hpCell(h,c,cls,extra,pu,dh,pctFirst){
 }
 const utilPct=(h,c)=> c ? Math.round(h/c*100) : null;
 function pivotHead(firstLabel){
-  const mc=MONTHS.map(m=>`<th class="${isPastMi(m.mi)?"actual":""}${MTD_MONTH&&m.key===MTD_MONTH.key?" curmo":""}">${m.label}${mAvailTag(m.key)}</th>`);
+  const mc=MONTHS.map(m=>`<th data-mk="${m.key}" class="${isPastMi(m.mi)?"actual":""}${MTD_MONTH&&m.key===MTD_MONTH.key?" curmo":""}">${m.label}${mAvailTag(m.key)}</th>`);
   const yc=YLBL.map(l=>`<th class="col-tot" title="Annual total (read-only)">${l}</th>`);
   return `<thead><tr><th class="lbl">${firstLabel}</th>`+withYearCols(mc,yc)+`<th class="col-tot">Total</th></tr></thead>`;
 }
@@ -2732,6 +2733,135 @@ function renderCrmCheck(){
 }
 
 /* ============================ ROUTER ============================ */
+/* ==================== P&L REPORT (PNL_UPNS only) ==================== */
+/* Monthly P&L: the Revenue vs Target revenue basis (actuals for closed months,
+   forecast hours × rates + milestone schedules forward, weighted pipeline as
+   upside) minus fully loaded people cost (the Employee Margin cost cards,
+   TBA pools' projected costs included) = gross margin, then company-level
+   operating expenses entered on this tab = operating income. The department
+   dropdown scopes revenue, people cost and the practice target; opex stays
+   company-level and shows only unfiltered. */
+const PNL={ opex:null, loading:false, err:null, extraCats:[] };
+const OPEX_DEFAULT_CATS=["G&A","Software & tools","Facilities","Sales & Marketing"];
+async function loadOpex(force){
+  if(PNL.loading || (PNL.opex && !force)) return;
+  PNL.loading=true; PNL.err=null;
+  try{
+    const r=await api("GET","/api/opex");
+    PNL.opex={};
+    (r.rows||[]).forEach(x=>{ (PNL.opex[x.category]=PNL.opex[x.category]||{})[x.month]=Number(x.amount); });
+  }catch(e){ PNL.err=e.message; }
+  PNL.loading=false;
+  if(VIEW==="pnl") renderPnl();
+}
+function renderPnl(){
+  const root=document.getElementById("viewRoot");
+  if(!ME||!ME.canPnl){
+    root.innerHTML=`<div class="panel"><div class="panel-hd"><h2>Restricted</h2></div><div style="padding:18px" class="muted">The P&amp;L Report is limited to the P&amp;L role.</div></div>`;
+    return;
+  }
+  const dept=F.dept!=="all"? F.dept : null;
+  const deptName=dept==="__none__"? "Unassigned" : dept;
+  const head=(bodyHtml)=>`<div class="panel"><div class="panel-hd"><div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap"><h2 style="white-space:nowrap">P&amp;L report${dept?` · ${esc(deptName)}`:""}</h2></div>`+
+    `<span class="hint">revenue = actual billable for closed months, forecast × rates + milestone schedules forward · people cost = fully loaded cost cards (Employee Margin basis, projected TBA included) · pipeline is Odoo-probability-weighted upside, shown above the line but excluded from margin · opex is company-level, entered here · targets come from Revenue vs Target</span></div>${bodyHtml}</div>`;
+  if(COST.err||PNL.err){ root.innerHTML=head(`<div style="padding:18px"><p>⚠ ${esc(COST.err||PNL.err)}</p></div>`); return; }
+  if(!COST.rates||!PNL.opex){ loadCost(); loadOpex(); root.innerHTML=head(`<div style="padding:18px" class="muted">Loading cost data…</div>`); return; }
+
+  // Practice scoping — the same accessors the Revenue vs Target tab uses.
+  const pIn =p=> !dept? true : dept==="__none__"? !(p.dept&&DEPTS.includes(p.dept)) : p.dept===dept;
+  const msIn=pid=> !dept? true : dept==="__none__"? !msProjPractice(pid) : msProjPractice(pid)===dept;
+  const oppIn=o=> !dept? true : dept==="__none__"? !oppPractice(o) : oppPractice(o)===dept;
+  const dT=state.targetsDept||{};
+  const monthPr=k=>Object.keys(dT).filter(d=>dT[d][k]!=null);
+  const companyTgtRaw=k=>{ const ds=monthPr(k); return ds.length? ds.reduce((s,d)=>s+(Number(dT[d][k])||0),0) : state.targets[k]; };
+  const tgt=k=>Number(dept? (dept==="__none__"? 0 : (dT[dept]||{})[k]) : companyTgtRaw(k))||0;
+
+  // Revenue (same basis as Revenue vs Target).
+  const revs={}; MKEYS.forEach(k=>{ const s=planRevenueSplit(k,pIn,msIn); revs[k]=s.prj+s.crm; });
+  const pipe=pipelineSpread(oppIn);
+  const pipeW=k=>PIPE_BUCKETS.reduce((s,b)=>s+(pipe.byBucketW[b][k]||0),0);
+
+  // Fully loaded people cost by type (employees / contractors / TBA pools).
+  const ppl=allPeople().filter(pIn);
+  const byType={employee:[],contractor:[],tbh:[]};
+  ppl.forEach(p=>{ (byType[p.type==="contractor"?"contractor":p.type==="tbh"?"tbh":"employee"]).push(p); });
+  const typeCost={}; Object.keys(byType).forEach(t=>{ const m={}; MKEYS.forEach(k=>{ m[k]=byType[t].reduce((s,p)=>s+personMonthCost(p.id,k),0); }); typeCost[t]=m; });
+  const costM=k=>typeCost.employee[k]+typeCost.contractor[k]+typeCost.tbh[k];
+  const gross=k=>revs[k]-costM(k);
+
+  // Company-level opex (hidden when a practice is selected — it has no owner).
+  const opexCats=[...new Set([...OPEX_DEFAULT_CATS, ...Object.keys(PNL.opex), ...PNL.extraCats])];
+  const opexM=k=>opexCats.reduce((s,c)=>s+(Number((PNL.opex[c]||{})[k])||0),0);
+  const oper=k=>gross(k)-opexM(k);
+
+  const money0=n=>(n<0?"−$":"$")+Math.abs(Math.round(n)).toLocaleString();
+  const sumK=f=>MKEYS.reduce((s,k)=>s+f(k),0);
+  const row=(label,cells,ycells,tot,cls)=>`<tr class="${cls||""}"><td class="lbl">${label}</td>`+withYearCols(cells,ycells)+`<td class="mcelln col-tot"><span class="h">${tot}</span></td></tr>`;
+  const moneyRow=(label,fn,cls,opts)=>{
+    const o=opts||{};
+    const cells=MONTHS.map(m=>{ const v=fn(m.key);
+      return `<td class="mcelln ${isPastMi(m.mi)?"actual":""}${o.signCls&&Math.abs(v)>0.5?(v>0?" v-on":" v-over"):""}"><span class="h">${Math.abs(v)>0.5?money0(v):"·"}</span></td>`; });
+    const y=YIDX.map(ix=>{ const v=sumIdx(MKEYS.map(fn),ix);
+      return `<td class="mcelln col-tot${o.signCls&&Math.abs(v)>0.5?(v>0?" v-on":" v-over"):""}"><span class="h">${money0(v)}</span></td>`; });
+    return row(label,cells,y,money0(sumK(fn)),cls);
+  };
+  const pctRow=(label,num,den)=>{
+    const cells=MONTHS.map(m=>{ const d=den(m.key); if(!(Math.abs(d)>0.5)) return `<td class="mcelln"></td>`;
+      const p=Math.round(num(m.key)/d*100);
+      return `<td class="mcelln ${p<0?"v-over":""}"><span class="h">${p}%</span></td>`; });
+    const y=YIDX.map(ix=>{ const d=sumIdx(MKEYS.map(den),ix); if(!(Math.abs(d)>0.5)) return `<td class="mcelln col-tot"></td>`;
+      return `<td class="mcelln col-tot"><span class="h">${Math.round(sumIdx(MKEYS.map(num),ix)/d*100)}%</span></td>`; });
+    const dT2=sumK(den);
+    return row(label,cells,y, Math.abs(dT2)>0.5? Math.round(sumK(num)/dT2*100)+"%":"" );
+  };
+  const grpRow=label=>`<tr class="grp"><td class="lbl" style="font-weight:700;text-transform:uppercase;font-size:11px;letter-spacing:.04em">${label}</td><td colspan="999" style="background:var(--surface-2)"></td></tr>`;
+  const opexInput=(cat,k,val)=>`<td class="mcelln"><input type="text" inputmode="numeric" value="${val!=null?Number(val).toLocaleString():""}" data-opexcat="${esc(cat)}" data-opexmo="${k}" class="tgt-in" title="${esc(cat)} · ${k} — company-level monthly expense; blank clears it"></td>`;
+  const opexRow=cat=>{
+    const mm=PNL.opex[cat]||{};
+    const cells=MONTHS.map(m=>opexInput(cat,m.key,mm[m.key]));
+    const y=YIDX.map(ix=>`<td class="mcelln col-tot"><span class="h">${money0(sumIdx(MKEYS.map(k=>Number(mm[k])||0),ix))}</span></td>`);
+    return row(esc(cat),cells,y,money0(MKEYS.reduce((s,k)=>s+(Number(mm[k])||0),0)));
+  };
+
+  const n=t=>byType[t].length;
+  let body="";
+  body+=grpRow("Revenue");
+  body+=moneyRow("Target <span class='muted' style='font-weight:400'>· set on Revenue vs Target</span>",tgt);
+  body+=moneyRow("Plan revenue",k=>revs[k],"grand");
+  body+=pctRow("Attainment vs target",k=>revs[k],tgt);
+  body+=moneyRow(`Weighted pipeline <span class='muted' style='font-weight:400'>· upside, not in margin</span>`,pipeW);
+  body+=grpRow("People cost · fully loaded");
+  if(n("employee"))   body+=moneyRow(`Employees <span class="muted">· ${n("employee")}</span>`,k=>typeCost.employee[k]);
+  if(n("contractor")) body+=moneyRow(`Contractors <span class="muted">· ${n("contractor")}</span>`,k=>typeCost.contractor[k]);
+  if(n("tbh"))        body+=moneyRow(`TBA pools · projected <span class="muted">· ${n("tbh")}</span>`,k=>typeCost.tbh[k]);
+  body+=moneyRow("Total people cost",costM,"grand");
+  body+=grpRow("Gross margin");
+  body+=moneyRow("Gross profit",gross,"grand",{signCls:true});
+  body+=pctRow("Gross margin %",gross,k=>revs[k]);
+  if(!dept){
+    body+=grpRow("Operating expenses · company-level");
+    opexCats.forEach(c=>{ body+=opexRow(c); });
+    body+=moneyRow("Total opex",opexM,"grand");
+    body+=grpRow("Operating income");
+    body+=moneyRow("Operating income",oper,"grand",{signCls:true});
+    body+=pctRow("Operating margin %",oper,k=>revs[k]);
+  }
+  const addCat=!dept? `<div style="display:flex;gap:8px;align-items:center;padding:10px 14px">`+
+    `<input type="text" id="opexNewCat" placeholder="New expense category…" style="max-width:220px">`+
+    `<button class="btn" data-addopexcat type="button" style="font-size:11.5px;padding:4px 10px">Add category</button>`+
+    `<span class="muted" style="font-size:11.5px">a category disappears once all its months are cleared</span></div>`
+    : `<div class="muted" style="padding:10px 14px;font-size:11.5px">Operating expenses and operating income are company-level — clear the practice filter to see them.</div>`;
+
+  root.innerHTML=head(`<div class="scroll"><table class="pivot">${pivotHead("P&amp;L")}<tbody>${body}</tbody></table></div>`+addCat);
+  // Open at Jan '27 (earlier months reachable by scrolling left); keepScroll
+  // preserves the position across opex edits.
+  const sc=root.querySelector(".scroll");
+  if(sc && sc.scrollLeft===0){
+    const th=sc.querySelector('th[data-mk="2027-01"]')||sc.querySelector("th.curmo"), lbl=sc.querySelector("thead th.lbl");
+    if(th) sc.scrollLeft=Math.max(0, th.offsetLeft-(lbl?lbl.offsetWidth:0));
+  }
+}
+
 function render(){
   document.body.classList.toggle("dollars", isD());   // $ view widens grid columns (CSS)
   renderBanner();
@@ -2746,8 +2876,8 @@ function render(){
   // Revenue vs Target scopes by PRACTICE only: the department dropdown stays
   // (it picks the practice), the people-type filter and search don't apply.
   document.getElementById("fDept").style.display = personFilters? "":"none";
-  document.getElementById("fType").style.display = (personFilters && VIEW!=="targets")? "":"none";
-  document.getElementById("fSearch").style.display = VIEW==="targets"? "none":"";
+  document.getElementById("fType").style.display = (personFilters && VIEW!=="targets" && VIEW!=="pnl")? "":"none";
+  document.getElementById("fSearch").style.display = (VIEW==="targets"||VIEW==="pnl")? "none":"";
   document.getElementById("fSearch").placeholder = personSearch ? "Search name / role…"
     : (VIEW==="byCust" ? "Search customer / project…" : VIEW==="changes" ? "Search project / person…" : "Search project / client…");
   if(VIEW==="allocate") renderAllocate();
@@ -2762,6 +2892,7 @@ function render(){
   else if(VIEW==="crmCheck") renderCrmCheck();
   else if(VIEW==="hiring") renderHiring();
   else if(VIEW==="costing") renderCosting();
+  else if(VIEW==="pnl") renderPnl();
 }
 function setView(v){ VIEW=v;
   document.querySelectorAll(".tab").forEach(t=>t.setAttribute("aria-selected", t.dataset.view===v));
@@ -2793,6 +2924,7 @@ async function loadCost(force){
   if(VIEW==="costing") renderCosting();
   else if(VIEW==="projMargin") renderProjMargin();
   else if(VIEW==="crmCheck") renderCrmCheck();
+  else if(VIEW==="pnl") renderPnl();
 }
 /* A month's fully loaded cost comes from the revision IN FORCE that month: the
    latest card whose effective month <= the month (months before the first
@@ -3542,6 +3674,18 @@ document.getElementById("viewRoot").addEventListener("change",e=>{
       .catch(e=>{ toast("Target not saved: "+e.message); bootstrap(); });
     return;
   }
+  if(el.dataset.opexcat!==undefined){ // P&L operating expense cell (PNL_UPNS only)
+    if(!ME||!ME.canPnl) return;
+    const cat=el.dataset.opexcat, k=el.dataset.opexmo;
+    const raw=String(el.value).replace(/[^0-9.]/g,"");
+    const v=raw===""? null : Math.max(0,Number(raw)||0);
+    const mm=PNL.opex[cat]=PNL.opex[cat]||{};
+    if(v===null){ delete mm[k]; if(!Object.keys(mm).length && !PNL.extraCats.includes(cat)) delete PNL.opex[cat]; } else mm[k]=v;
+    api("PUT","/api/opex",{month:k,category:cat,amount:v})
+      .then(()=>{ status("Saved"); keepScroll(renderPnl); })
+      .catch(e=>{ toast("Opex not saved: "+e.message); PNL.opex=null; renderPnl(); });
+    return;
+  }
   if(el.dataset.btype!==undefined){ // force / un-force a target's billing model
     if(!canEdit()) return;
     api("PUT","/api/billing-type",{targetKey:el.dataset.btype, btype:el.value||null})
@@ -3639,6 +3783,13 @@ document.getElementById("viewRoot").addEventListener("click",async e=>{
   if(tgRow){ const k=tgRow.dataset.tg;
     if(tgOpen.has(k)) tgOpen.delete(k); else tgOpen.add(k);
     keepScroll(renderTargets); return; }
+  if(e.target.closest("[data-addopexcat]")){   // P&L: add an opex category row
+    const inp=document.getElementById("opexNewCat");
+    const name=inp? inp.value.trim() : "";
+    if(!name) return;
+    if(name.length>128){ toast("Category name too long"); return; }
+    if(!PNL.extraCats.includes(name)) PNL.extraCats.push(name);
+    keepScroll(renderPnl); return; }
   const tba=e.target.closest("[data-tbaopen]");   // To Be Assigned: drill into a role pool
   if(tba){ const id=String(tba.dataset.tbaopen); if(tbaOpen.has(id)) tbaOpen.delete(id); else tbaOpen.add(id); renderHiring(); return; }
   const sh=e.target.closest("[data-shifttbh]");   // move a role pool's forecast to the assigned person
@@ -4572,8 +4723,11 @@ async function bootstrap(){
   if (tabPM) tabPM.hidden = !ME.canCost;
   const tabChg = document.getElementById("tabChanges");
   if (tabChg) tabChg.hidden = false;   // change history is open to every signed-in user
+  const tabPnl = document.getElementById("tabPnl");
+  if (tabPnl) tabPnl.hidden = !ME.canPnl;   // P&L Report: PNL_UPNS only
   COST.rates = null;
   CHG.data = null;
+  PNL.opex = null;
   const who=document.getElementById("whoami");
   if(who) who.innerHTML = `${esc(ME.name||ME.upn)} · ${ME.canEdit?"editor":"view only"} · <a href="/auth/logout">sign out</a>`;
 

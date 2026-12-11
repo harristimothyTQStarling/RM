@@ -358,6 +358,17 @@ CREATE TABLE IF NOT EXISTS revenue_target_dept (
   PRIMARY KEY (month, dept)
 );
 
+-- Monthly operating expenses by category, entered on the P&L Report tab
+-- (PNL_UPNS only). Company-level: the P&L subtracts these from gross margin.
+CREATE TABLE IF NOT EXISTS opex (
+  month      DATE          NOT NULL,
+  category   VARCHAR(128)  NOT NULL,
+  amount     NUMERIC(14,2) NOT NULL,
+  updated_by VARCHAR(256)  NOT NULL,
+  updated_at TIMESTAMPTZ   NOT NULL,
+  PRIMARY KEY (month, category)
+);
+
 CREATE TABLE IF NOT EXISTS sync_state (
   source     VARCHAR(32) PRIMARY KEY,            -- people | projects | opportunities | actuals
   synced_at  TIMESTAMPTZ NOT NULL DEFAULT now(),

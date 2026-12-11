@@ -121,6 +121,34 @@ async function putTarget(db, user, t) {
   return { amount };
 }
 
+/* ------------------------------------------------------ operating expenses -- */
+/** Monthly opex by category for the P&L Report (PNL_UPNS only, both ways).
+ *  amount null/empty clears that (month, category) cell. */
+async function getOpex(db) {
+  const rows = await db.all("SELECT month, category, amount FROM opex");
+  return { rows: rows.map((r) => ({ month: String(r.month).slice(0, 7), category: r.category, amount: Number(r.amount) })) };
+}
+async function putOpex(db, user, t) {
+  const month = monthKey(t.month);
+  const category = String(t.category || "").trim();
+  if (!category || category.length > 128) { const e = new Error("category (1-128 chars) required"); e.code = "bad_request"; throw e; }
+  const key = `${month.slice(0, 7)}|${category}`;
+  const cur = await db.get("SELECT amount FROM opex WHERE month = ? AND category = ?", [month, category]);
+  if (t.amount === null || t.amount === undefined || t.amount === "") {
+    if (cur) { await db.run("DELETE FROM opex WHERE month = ? AND category = ?", [month, category]);
+      await audit(db, user.upn, "opex", key, "delete", cur.amount, null); }
+    return { cleared: true };
+  }
+  const amount = Math.round(Number(t.amount) * 100) / 100;
+  if (!Number.isFinite(amount) || amount < 0) { const e = new Error("opex must be a number >= 0"); e.code = "bad_request"; throw e; }
+  await db.run(
+    `INSERT INTO opex (month, category, amount, updated_by, updated_at) VALUES (?,?,?,?,?)
+     ON CONFLICT (month, category) DO UPDATE SET amount=excluded.amount, updated_by=excluded.updated_by, updated_at=excluded.updated_at`,
+    [month, category, amount, user.upn, nowIso()]);
+  if (!cur || Number(cur.amount) !== amount) await audit(db, user.upn, "opex", key, cur ? "update" : "insert", cur ? cur.amount : null, amount);
+  return { amount };
+}
+
 /* --------------------------------------------------------- proposed hires -- */
 /** Candidate name pinned to one (TBA pool × project) pair. Free text — the
  *  person usually doesn't exist in Odoo yet. Blank name clears the entry.
@@ -1110,4 +1138,4 @@ async function getChanges(db, from, to) {
       oldValue: e.old_value == null ? null : String(e.old_value), newValue: e.new_value == null ? null : String(e.new_value) })) };
 }
 
-module.exports = { getPlan, getReference, putAllocation, putAllocations, reassignAllocations, clearDepartedForecast, clearLostOpportunity, mapOpportunityToProject, putCapacity, putRate, putTbh, deleteTbh, shiftTbhForecast, moveTbaTarget, transferHours, normalizeTbaPools, roleSlug, tbaName, normShore, putImportMap, putProposedHire, putBillingType, putTarget, takeSnapshot, getChanges, pruneHistory, Conflict, PastMonth, monthKey, currentMonthStart };
+module.exports = { getPlan, getReference, putAllocation, putAllocations, reassignAllocations, clearDepartedForecast, clearLostOpportunity, mapOpportunityToProject, putCapacity, putRate, putTbh, deleteTbh, shiftTbhForecast, moveTbaTarget, transferHours, normalizeTbaPools, roleSlug, tbaName, normShore, putImportMap, putProposedHire, putBillingType, putTarget, getOpex, putOpex, takeSnapshot, getChanges, pruneHistory, Conflict, PastMonth, monthKey, currentMonthStart };
