@@ -379,38 +379,59 @@ async function readExpenses(odoo) {
 }
 
 /**
- * G&A actuals from Odoo accounting: posted journal-entry lines on the core
- * G&A accounts, netted (debit - credit) per month. The set deliberately
- * excludes compensation accounts (the cost cards carry fully loaded people
- * cost), medical/life insurance (inside those loaded costs), travel &
- * entertainment (double-counts the hr.expense practice-expense rows) and
- * advertising/conferences (a separate opex category). Feeds the P&L's G&A
- * row for closed + current months; future months stay manual plan entries.
+ * Overhead actuals from Odoo accounting: posted journal-entry lines on fixed
+ * account groups, netted (debit - credit) per group per month.
+ *   gna     - core G&A: deliberately excludes compensation accounts (cost
+ *             cards carry fully loaded people cost), medical/life insurance
+ *             (inside those loaded costs), travel & entertainment (would
+ *             double-count the hr.expense practice-expense rows) and
+ *             advertising/conferences (their own group below).
+ *   mkt     - Sales & Marketing opex: advertising + conferences.
+ *   opscomp - Operations & Sales compensation: people outside the planner
+ *             roster (no cost cards), so their payroll comes from the G/L.
+ * Each group feeds a P&L row for closed + current months; future months stay
+ * manual plan entries.
  */
-const GNA_ACCOUNT_CODES = [
-  "6260",          // Staff Training
-  "6285",          // Workers Compensation Insurance
-  "6300",          // Recruitment Costs
-  "6400", "6401", "6404", "6405",   // Professional / Audit / Legal / Filing fees
-  "6500", "6502",  // IT Software and Consumables / Cloud Services
-  "6600", "6606",  // General Expenses / Mobile Phones & Internet
-  "6900", "6910", "6920",           // Insurance / Bad Debt / Bank Charges
-];
-async function readGna(odoo) {
-  const accts = await odoo.searchRead("account.account", [["code", "in", GNA_ACCOUNT_CODES]], ["code"]);
-  const ids = accts.map((a) => a.id);
+const GL_GROUPS = {
+  gna: [
+    "6260",          // Staff Training
+    "6285",          // Workers Compensation Insurance
+    "6300",          // Recruitment Costs
+    "6400", "6401", "6404", "6405",   // Professional / Audit / Legal / Filing fees
+    "6500", "6502",  // IT Software and Consumables / Cloud Services
+    "6600", "6606",  // General Expenses / Mobile Phones & Internet
+    "6900", "6910", "6920",           // Insurance / Bad Debt / Bank Charges
+  ],
+  mkt: ["6701", "6705"],              // Advertising & Marketing / Conferences
+  opscomp: [
+    "6110", "6120", "6130", "6140", "6150",   // Operations bonus/contractor/taxes/pension/salary
+    "6210", "6230", "6240", "6250",           // Sales bonus/taxes/pension/salary
+  ],
+};
+async function readGl(odoo) {
+  const allCodes = Object.values(GL_GROUPS).flat();
+  const accts = await odoo.searchRead("account.account", [["code", "in", allCodes]], ["code"]);
+  const grpOf = new Map();   // account id -> group key
+  accts.forEach((a) => {
+    const code = String(a.code || "");
+    const g = Object.keys(GL_GROUPS).find((k) => GL_GROUPS[k].includes(code));
+    if (g) grpOf.set(a.id, g);
+  });
+  const ids = [...grpOf.keys()];
   if (!ids.length) return [];
   const rows = await odoo.searchRead("account.move.line",
     [["account_id", "in", ids], ["parent_state", "=", "posted"]],
-    ["date", "debit", "credit"]);
-  const agg = new Map();
+    ["date", "debit", "credit", "account_id"]);
+  const agg = new Map();   // "grp|month" -> net
   rows.forEach((r) => {
     if (!r.date) return;
-    const mk = `${String(r.date).slice(0, 7)}-01`;
-    agg.set(mk, (agg.get(mk) || 0) + (Number(r.debit) || 0) - (Number(r.credit) || 0));
+    const g = grpOf.get(m2oId(r.account_id));
+    if (!g) return;
+    const key = `${g}|${String(r.date).slice(0, 7)}-01`;
+    agg.set(key, (agg.get(key) || 0) + (Number(r.debit) || 0) - (Number(r.credit) || 0));
   });
   return [...agg]
-    .map(([month, amount]) => ({ month, amount: Math.round(amount * 100) / 100 }))
+    .map(([key, amount]) => { const [grp, month] = key.split("|"); return { grp, month, amount: Math.round(amount * 100) / 100 }; })
     .filter((x) => x.amount);
 }
 
@@ -703,10 +724,11 @@ async function syncAll(db, odoo, { actualsFrom, actualsTo } = {}) {
   // without expense access keeps the cached rows rather than failing the sync.
   try { out.ref_expense = await replaceAll(db, "ref_expense", await readExpenses(odoo), ["id", "month", "dept", "employee", "category", "amount", "state"]); }
   catch (e) { out.ref_expense = `skipped (${e.message})`; }
-  // G&A actuals from accounting feed the P&L's G&A row; same graceful skip
-  // when the API user lacks accounting access.
-  try { out.ref_gna = await replaceAll(db, "ref_gna", await readGna(odoo), ["month", "amount"]); }
-  catch (e) { out.ref_gna = `skipped (${e.message})`; }
+  // Overhead actuals (G&A / marketing opex / Operations & Sales comp) from
+  // accounting feed P&L rows; same graceful skip when the API user lacks
+  // accounting access.
+  try { out.ref_gl = await replaceAll(db, "ref_gl", await readGl(odoo), ["grp", "month", "amount"]); }
+  catch (e) { out.ref_gl = `skipped (${e.message})`; }
   // An opp that is open again is by definition not awaiting a project mapping,
   // so the merge clears the flag; reconcile re-flags closed ones right after.
   out.ref_opportunity = await syncMerge(db, "ref_opportunity", opps.map((o) => ({ ...o, needs_project: 0 })),
@@ -777,6 +799,6 @@ async function runSync(db, odoo) {
 module.exports = {
   Odoo, OdooError, syncAll, runSync, actualsWindow, reconcileClosedCrm,
   readPeople, readProjects, readOpportunities, readOppsByIds, readActuals,
-  readEmploymentDates, readHolidays, readMilestones, readExpenses, readGna, backfillNames,
+  readEmploymentDates, readHolidays, readMilestones, readExpenses, readGl, backfillNames,
   shapePeople, m2oName, m2oId,
 };

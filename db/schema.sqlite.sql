@@ -299,9 +299,19 @@ CREATE TABLE IF NOT EXISTS ref_expense (
   state    TEXT NOT NULL DEFAULT ''
 );
 
--- G&A actuals synced from Odoo accounting (posted journal lines on the core
--- G&A accounts, netted per month), replaced wholesale on every sync. Feeds
--- the P&L's G&A row for closed + current months.
+-- Overhead actuals synced from Odoo accounting (posted journal lines netted
+-- per month), replaced wholesale on every sync. Groups: 'gna' (core G&A),
+-- 'mkt' (advertising + conferences), 'opscomp' (Operations & Sales comp —
+-- people outside the planner roster). Feed the P&L's synced rows for closed
+-- + current months.
+CREATE TABLE IF NOT EXISTS ref_gl (
+  grp    TEXT NOT NULL,
+  month  TEXT NOT NULL,                 -- 'YYYY-MM-01'
+  amount REAL NOT NULL,
+  PRIMARY KEY (grp, month)
+);
+
+-- RETIRED (kept so existing files open; superseded by ref_gl):
 CREATE TABLE IF NOT EXISTS ref_gna (
   month  TEXT PRIMARY KEY,              -- 'YYYY-MM-01'
   amount REAL NOT NULL

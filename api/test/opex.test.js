@@ -33,10 +33,14 @@ test("putOpex: upsert, clear, and read back by category", async () => {
   assert.equal(m["2027-02|G&A"], undefined, "blank clears the cell");
   assert.equal(r.rows.length, 2);
 
-  // synced G&A actuals ride along in the same payload
-  await db.run("INSERT INTO ref_gna (month, amount) VALUES ('2026-10-01', 41230.55)");
+  // synced accounting actuals ride along in the same payload, by group
+  await db.run("INSERT INTO ref_gl (grp, month, amount) VALUES ('gna', '2026-10-01', 41230.55)");
+  await db.run("INSERT INTO ref_gl (grp, month, amount) VALUES ('mkt', '2026-10-01', 9500)");
+  await db.run("INSERT INTO ref_gl (grp, month, amount) VALUES ('opscomp', '2026-10-01', 123456.78)");
   r = await store.getOpex(db);
   assert.deepEqual(r.gna, [{ month: "2026-10", amount: 41230.55 }]);
+  assert.deepEqual(r.mkt, [{ month: "2026-10", amount: 9500 }]);
+  assert.deepEqual(r.opscomp, [{ month: "2026-10", amount: 123456.78 }]);
 
   // audit rows carry month|category keys and never touch other entities
   const audits = await db.all("SELECT entity, entity_key, action FROM audit_log WHERE entity='opex' ORDER BY id");

@@ -215,12 +215,18 @@ test("syncAll caches reference data and scopes actuals to the roster", async () 
       { id: 303, date: false, total_amount: 99, state: "paid", department_id: [4, "Risk"], employee_id: [110, "Ken"], product_id: false },  // dateless -> dropped
     ],
     "account.account": [
-      { id: 60, code: "6400" },   // Professional Fees — in the G&A set
+      { id: 60, code: "6400" },   // Professional Fees — gna
+      { id: 61, code: "6701" },   // Advertising — mkt
+      { id: 62, code: "6150" },   // Operations Salary — opscomp
+      { id: 63, code: "9999" },   // not in any group — ignored
     ],
     "account.move.line": [
-      { id: 901, date: "2026-05-02", debit: 1000, credit: 0 },
-      { id: 902, date: "2026-05-20", debit: 250.5, credit: 100 },   // net 150.50
-      { id: 903, date: "2026-06-01", debit: 75, credit: 0 },
+      { id: 901, date: "2026-05-02", debit: 1000, credit: 0, account_id: [60, "6400 Professional Fees"] },
+      { id: 902, date: "2026-05-20", debit: 250.5, credit: 100, account_id: [60, "6400 Professional Fees"] },   // gna 2026-05 net 1150.50
+      { id: 903, date: "2026-06-01", debit: 75, credit: 0, account_id: [60, "6400 Professional Fees"] },
+      { id: 904, date: "2026-05-09", debit: 500, credit: 0, account_id: [61, "6701 Advertising"] },
+      { id: 905, date: "2026-05-15", debit: 40000, credit: 1000, account_id: [62, "6150 Operations - Salary"] },
+      { id: 906, date: "2026-05-03", debit: 7, credit: 0, account_id: [63, "9999 Other"] },   // unmapped account — ignored
     ],
   };
   const DIRECT = new Set(["name", "active", "job_title", "department_id", "partner_id", "stage_id", "type", "employee_id", "project_id", "date", "unit_amount"]);
@@ -249,13 +255,16 @@ test("syncAll caches reference data and scopes actuals to the roster", async () 
     { employee_id: 155, project_id: 119, month: "2026-04-01", hours: 8 },   // departed person, history kept
   ]);
   const sync = await db.all("SELECT source FROM sync_state ORDER BY source");
-  assert.deepEqual(sync.map((s) => s.source), ["ref_actual", "ref_expense", "ref_gna", "ref_holiday", "ref_milestone", "ref_opportunity", "ref_person", "ref_project"]);
+  assert.deepEqual(sync.map((s) => s.source), ["ref_actual", "ref_expense", "ref_gl", "ref_holiday", "ref_milestone", "ref_opportunity", "ref_person", "ref_project"]);
 
-  // G&A: posted journal lines on the core accounts net per month.
-  const gna = await db.all("SELECT month, amount FROM ref_gna ORDER BY month");
-  assert.deepEqual(gna, [
-    { month: "2026-05-01", amount: 1150.5 },
-    { month: "2026-06-01", amount: 75 },
+  // Accounting overheads: posted journal lines net per group per month;
+  // accounts outside the groups are ignored.
+  const gl = await db.all("SELECT grp, month, amount FROM ref_gl ORDER BY grp, month");
+  assert.deepEqual(gl, [
+    { grp: "gna", month: "2026-05-01", amount: 1150.5 },
+    { grp: "gna", month: "2026-06-01", amount: 75 },
+    { grp: "mkt", month: "2026-05-01", amount: 500 },
+    { grp: "opscomp", month: "2026-05-01", amount: 39000 },
   ]);
 
   // Expenses: dated lines land with their department label; dateless dropped.
