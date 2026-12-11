@@ -339,6 +339,16 @@
   table.pivot tbody.totals tr:last-child td{border-bottom:2px solid var(--line-strong);}
   table.pivot tbody.totals tr.grand td{font-weight:700;border-top:1px solid var(--line-strong);background:var(--surface-3);}
   table.pivot tbody.totals tr.grand td.lbl{background:var(--surface-3);}
+  /* Collapsible totals: a slim always-visible strip rolls the summary rows up
+     or down (shared across every grid; state persisted in localStorage). */
+  .totbar{display:inline-flex;align-items:center;gap:6px;border:none;background:transparent;padding:4px 12px;
+    font:inherit;font-size:10px;font-weight:650;text-transform:uppercase;letter-spacing:.05em;color:var(--muted);
+    cursor:pointer;user-select:none;position:sticky;left:0;}
+  .totbar:hover{color:var(--accent-ink);}
+  .totbar svg{transition:transform .15s;}
+  .totbar.open svg{transform:rotate(90deg);}
+  .totstrip{background:var(--surface-2);border-bottom:1px solid var(--line);}
+  table.pivot tr.totstrip td{padding:0;background:var(--surface-2);text-align:left;border-bottom:1px solid var(--line);}
   .col-tot{border-left:1px solid var(--line-strong)!important;font-weight:680;}
   .pill{display:inline-block;padding:1px 6px;border-radius:5px;font-size:11px;font-weight:640;font-variant-numeric:tabular-nums;}
   .subrow td.lbl{padding-left:30px;font-weight:400;color:var(--ink-2);}
@@ -1147,6 +1157,19 @@ function monthHeadRow(extraClass){
 /* Sticky bottom row on both Allocate grids: per-month totals (hours or dollars,
    following the toggle) over exactly what's rendered, so filters/search apply. */
 let LAST_ALLOC_PPL=[], LAST_PROJ_LIST=[];
+/* Collapsible totals: one shared, persisted flag rolls the summary rows up or
+   down across every grid; the slim toggle strip stays visible in either state. */
+let TOT_HIDE=false; try{ TOT_HIDE=localStorage.getItem("tqs-rm-tothide")==="1"; }catch(e){}
+function totBarBtn(){
+  return `<button class="totbar ${TOT_HIDE?"":"open"}" data-tottoggle type="button" title="${TOT_HIDE?"Show":"Hide"} the summary rows">`+
+    `<svg viewBox="0 0 24 24" width="11" height="11" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="m9 6 6 6-6 6"/></svg>`+
+    `${TOT_HIDE?"Show totals":"Hide totals"}</button>`;
+}
+const totStripDiv=()=>`<div class="totstrip">${totBarBtn()}</div>`;
+// Pivot tables: wrap the totals rows in a tbody led by the toggle strip.
+function totWrap(rowsHtml){
+  return `<tbody class="totals"><tr class="totstrip"><td colspan="999">${totBarBtn()}</td></tr>${TOT_HIDE?"":rowsHtml}</tbody>`;
+}
 function totalsRowHtml(label, perMonth, grand){
   const cells=MONTHS.map((m,i)=>`<div class="mcell tot" data-coltot="${m.key}"><span class="h">${perMonth[i].h?fmtHD(perMonth[i].h,perMonth[i].d):"·"}</span></div>`);
   const yr=YEARS.map((y,yi)=>{ const h=sumIdx(perMonth.map(x=>x.h),YIDX[yi]), d=sumIdx(perMonth.map(x=>x.d),YIDX[yi]);
@@ -1247,10 +1270,11 @@ function renderAllocate(){
     `<div style="display:grid;grid-template-columns:var(--namecol) 1fr">`+
     `<div class="p-ident" style="background:var(--surface-2);font-size:11px;text-transform:uppercase;letter-spacing:.05em;color:var(--muted);font-weight:600;align-items:center">Name · role</div>`+
     monthHeadRow()+`</div>`;
-  if(ppl.length){ const t=allocTotals(ppl); html+=totalsRowHtml(`Total · ${pplCountLabel(ppl)}`, t.perMonth, t.grand);
-    const av=availTotals(ppl);
-    html+=availRowHtml(`Available hours · ${pplCountLabel(ppl)}`, av);
-    html+=utilRowHtml(t.perMonth.map(x=>x.h), av); }
+  if(ppl.length){ html+=totStripDiv();
+    if(!TOT_HIDE){ const t=allocTotals(ppl); html+=totalsRowHtml(`Total · ${pplCountLabel(ppl)}`, t.perMonth, t.grand);
+      const av=availTotals(ppl);
+      html+=availRowHtml(`Available hours · ${pplCountLabel(ppl)}`, av);
+      html+=utilRowHtml(t.perMonth.map(x=>x.h), av); } }
   html+=`</div>`;
   if(!ppl.length) html+=`<div class="empty-body" style="padding:24px">No people match the current filters.</div>`;
   ppl.forEach(p=>{ html+=personRow(p); });
@@ -1469,13 +1493,12 @@ function renderByEmp(){
     `<td class="mcelln col-tot"><span class="h">${utilPctTxt(grand,grandCap)}</span></td></tr>`;
   // Totals sit at the TOP of the table (a tbody before the data; a real tfoot
   // always renders at the bottom regardless of markup position).
-  const foot=`<tbody class="totals">`+
+  const foot=totWrap(
     (acc.employee.n? footRow(`Employees <span class="muted">· ${acc.employee.n}</span>`,acc.employee):"")+
     (acc.contractor.n? footRow(`Contractors <span class="muted">· ${acc.contractor.n}</span>`,acc.contractor):"")+
     (acc.tbh.n? footRow(`To be assigned <span class="muted">· ${acc.tbh.n}</span>`,acc.tbh):"")+
     footRow("All shown",{t:colTot,c:colCap,d:colD,g:grand,gc:grandCap,gd:grandD},"grand")+
-    availFoot+
-    `</tbody>`;
+    availFoot);
   document.getElementById("viewRoot").innerHTML=
     `<div class="panel"><div class="panel-hd"><h2>Allocated ${isD()?"dollars":"hours"} by employee × month</h2><span class="hint">utilization % first, then ${isD()?"dollars (hours × per-project bill rate)":"hours"}, then the change vs. the prior month · shaded vs. capacity · ${ppl.length} people</span></div>`+
     `<div class="scroll"><table class="pivot">${pivotHead("Employee")}${foot}<tbody>${body}</tbody></table></div>${legend()}</div>`;
@@ -1537,7 +1560,7 @@ function renderByRole(){
     });
   });
   let fpu=null;
-  const foot=`<tbody class="totals"><tr class="grand"><td class="lbl">All roles</td>`+
+  const foot=totWrap(`<tr class="grand"><td class="lbl">All roles</td>`+
     withYearCols(
       colTot.map((t,i)=>{ const cell=hpCell(t,colCap[i],"","",fpu,colD[i]); fpu=utilPct(t,colCap[i]); return cell; }),
       YIDX.map(ix=>hpCell(sumIdx(colTot,ix),sumIdx(colCap,ix),"","col-tot",null,sumIdx(colD,ix))))+
@@ -1549,7 +1572,7 @@ function renderByRole(){
     `<tr><td class="lbl" style="color:var(--muted)">Utilization</td>`+
     withYearCols(colTot.map((t,i)=>`<td class="mcelln"><span class="h">${utilPctTxt(t,colCap[i])}</span></td>`),
                  YIDX.map(ix=>`<td class="mcelln col-tot"><span class="h">${utilPctTxt(sumIdx(colTot,ix),sumIdx(colCap,ix))}</span></td>`))+
-    `<td class="mcelln col-tot"><span class="h">${utilPctTxt(grand,grandCap)}</span></td></tr></tbody>`;
+    `<td class="mcelln col-tot"><span class="h">${utilPctTxt(grand,grandCap)}</span></td></tr>`);
   document.getElementById("viewRoot").innerHTML=
     `<div class="panel"><div class="panel-hd"><h2>Allocated ${isD()?"dollars":"hours"} by role × month</h2>`+
     `<span class="hint">roles rolled up across all practices · click a role to drill into practices, then into people</span></div>`+
@@ -1599,10 +1622,11 @@ function renderByProj(){
     `<div style="display:grid;grid-template-columns:var(--namecol) 1fr">`+
     `<div class="p-ident" style="background:var(--surface-2);font-size:11px;text-transform:uppercase;letter-spacing:.05em;color:var(--muted);font-weight:600;align-items:center">Project · client</div>`+
     monthHeadRow()+`</div>`;
-  if(projs.length){ const t=projTotals(projs); html+=totalsRowHtml(`Total · ${projs.length} projects`, t.perMonth, t.grand);
-    const cap=allPeople().filter(passDeptType), av=availTotals(cap);
-    html+=availRowHtml(`Available hours · ${pplCountLabel(cap)}${deptTypeActive()?" (filtered)":""}`, av);
-    html+=utilRowHtml(t.perMonth.map(x=>x.h), av); }
+  if(projs.length){ html+=totStripDiv();
+    if(!TOT_HIDE){ const t=projTotals(projs); html+=totalsRowHtml(`Total · ${projs.length} projects`, t.perMonth, t.grand);
+      const cap=allPeople().filter(passDeptType), av=availTotals(cap);
+      html+=availRowHtml(`Available hours · ${pplCountLabel(cap)}${deptTypeActive()?" (filtered)":""}`, av);
+      html+=utilRowHtml(t.perMonth.map(x=>x.h), av); } }
   html+=`</div>`;
   if(!projs.length) html+=`<div class="empty-body" style="padding:24px">No projects match the search.</div>`;
   projs.forEach(pr=>{ html+=projectRow(pr); });
@@ -1773,7 +1797,7 @@ function renderByCust(){
   // Hours tally for the utilization row — colTot holds DOLLARS in $ view, and
   // utilization is always hours ÷ hours.
   const colHrs=MKEYS.map(k=>rows.reduce((s,r)=>s+r.projs.reduce((s2,pr)=>s2+projMonthTotal(pr.id,k),0),0));
-  const foot=`<tbody class="totals"><tr><td class="lbl">All customers</td>`+
+  const foot=totWrap(`<tr><td class="lbl">All customers</td>`+
     withYearCols(
       colTot.map(t=>`<td class="mcelln">${fV0(t)}</td>`),
       YIDX.map(ix=>`<td class="mcelln col-tot">${fV0(sumIdx(colTot,ix))}</td>`))+
@@ -1785,7 +1809,7 @@ function renderByCust(){
     `<tr><td class="lbl" style="color:var(--muted)">Utilization</td>`+
     withYearCols(colHrs.map((h,i)=>`<td class="mcelln"><span class="h">${utilPctTxt(h,colCapC[i])}</span></td>`),
                  YIDX.map(ix=>`<td class="mcelln col-tot"><span class="h">${utilPctTxt(sumIdx(colHrs,ix),sumIdx(colCapC,ix))}</span></td>`))+
-    `<td class="mcelln col-tot"><span class="h">${utilPctTxt(colHrs.reduce((a,b)=>a+b,0),colCapC.reduce((a,b)=>a+b,0))}</span></td></tr></tbody>`;
+    `<td class="mcelln col-tot"><span class="h">${utilPctTxt(colHrs.reduce((a,b)=>a+b,0),colCapC.reduce((a,b)=>a+b,0))}</span></td></tr>`);
   document.getElementById("viewRoot").innerHTML=
     `<div class="panel"><div class="panel-hd"><h2>Allocated ${isD()?"dollars":"hours"} by customer × month</h2>`+
     `<span class="hint">${rows.length} customers · click one to drill into its PRJ projects and CRM opportunities</span></div>`+
@@ -2264,10 +2288,10 @@ function renderVariance(){
   };
   // summary totals cover closed months only — the MTD column is display-only
   const totF=VMs.reduce((s,m,i)=>s+(isMTD(m)?0:colF[i]),0), totA=VMs.reduce((s,m,i)=>s+(isMTD(m)?0:colA[i]),0);
-  const foot=`<tbody class="totals">`+
+  const foot=totWrap(
     (acc.employee.n? footRow(`Employees <span class="muted">· ${acc.employee.n}</span>`,acc.employee.f,acc.employee.a,"",acc.employee.mf,acc.employee.ma):"")+
     (acc.contractor.n? footRow(`Contractors <span class="muted">· ${acc.contractor.n}</span>`,acc.contractor.f,acc.contractor.a,"",acc.contractor.mf,acc.contractor.ma):"")+
-    footRow("All shown",totF,totA,"grand",colF,colA)+`</tbody>`;
+    footRow("All shown",totF,totA,"grand",colF,colA));
   const shownClosed=VMs.filter(m=>!isMTD(m));
   const range=shownClosed.length? shownClosed[0].label+"–"+shownClosed[shownClosed.length-1].label : "none closed in range";
   const hasMtd=VMs.some(isMTD);
@@ -2809,11 +2833,11 @@ function renderCosting(){
     const gr=a.rev.reduce((s,x)=>s+x,0), gc=a.cost.reduce((s,x)=>s+x,0);
     return `<tr class="${cls||""}"><td class="lbl">${label}</td>`+withYearCols(tds,ytds)+`${costCell(gr,gc,"","col-tot")}</tr>`;
   };
-  const foot=`<tbody class="totals">`+
+  const foot=totWrap(
     (acc.employee.n?footRow(`Employees <span class="muted">· ${acc.employee.n}</span>`,acc.employee):"")+
     (acc.contractor.n?footRow(`Contractors <span class="muted">· ${acc.contractor.n}</span>`,acc.contractor):"")+
     (acc.tbh.n?footRow(`To be assigned <span class="muted">· ${acc.tbh.n} — projected costs where entered</span>`,acc.tbh):"")+
-    footRow(`Team total${acc.tbh.n?" <span class='muted'>· incl. TBA</span>":""}`,acc.team,"grand")+`</tbody>`;
+    footRow(`Team total${acc.tbh.n?" <span class='muted'>· incl. TBA</span>":""}`,acc.team,"grand"));
   const note=`<div class="legend" style="margin-top:6px"><span>`+
     (COST.rates.size? `${COST.rates.size} ${COST.rates.size===1?"person has":"people have"} a cost rate. `
                     : `<b>No cost data yet.</b> Use Resource costs to enter each person's fully loaded cost. `)+
@@ -2922,10 +2946,10 @@ function renderProjMargin(){
         withYearCols(ptds,pytds)+pmCell(x.rev.reduce((a,b)=>a+b,0),x.cost.reduce((a,b)=>a+b,0),"col-tot",x.missing)+`</tr>`;
     });
   });
-  const foot=`<tbody class="totals"><tr class="grand"><td class="lbl">All projects</td>`+
+  const foot=totWrap(`<tr class="grand"><td class="lbl">All projects</td>`+
     withYearCols(MONTHS.map((m,i)=>pmCell(colRev[i],colCost[i],"")),
                  YIDX.map(ix=>pmCell(sumIdx(colRev,ix),sumIdx(colCost,ix),"col-tot")))+
-    pmCell(colRev.reduce((a,b)=>a+b,0),colCost.reduce((a,b)=>a+b,0),"col-tot")+`</tr></tbody>`;
+    pmCell(colRev.reduce((a,b)=>a+b,0),colCost.reduce((a,b)=>a+b,0),"col-tot")+`</tr>`);
   const note=`<div class="legend" style="margin-top:6px"><span>`+
     `Cost is <b>1:1 per hour</b>: each person's hours × their <b>hourly</b> cost from the rate card, against the same hours billed (closed months: actual hours &amp; realized revenue from Odoo; open months: forecast hours × pair bill rate). `+
     `⚑ / <b>no cost</b> = hours from someone with no hourly cost on their card — revenue counts, cost counts as $0, so fill their card to make the margin real.`+
@@ -3458,6 +3482,10 @@ function keepScroll(fn){
   if(sc2){ sc2.scrollTop=t; sc2.scrollLeft=l; }
 }
 document.getElementById("viewRoot").addEventListener("click",async e=>{
+  const tt=e.target.closest("[data-tottoggle]");   // roll the grid totals up/down
+  if(tt){ TOT_HIDE=!TOT_HIDE;
+    try{ localStorage.setItem("tqs-rm-tothide",TOT_HIDE?"1":"0"); }catch(err){}
+    keepScroll(render); return; }
   const cmBtn=e.target.closest("[data-costmode]");
   if(cmBtn){ COST.mode=cmBtn.dataset.costmode; renderCosting(); return; }
   if(e.target.closest("#btnCostRates")){ openCostRates(); return; }
