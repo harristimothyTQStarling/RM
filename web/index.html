@@ -339,6 +339,10 @@
   table.pivot tbody.totals tr:last-child td{border-bottom:2px solid var(--line-strong);}
   table.pivot tbody.totals tr.grand td{font-weight:700;border-top:1px solid var(--line-strong);background:var(--surface-3);}
   table.pivot tbody.totals tr.grand td.lbl{background:var(--surface-3);}
+  /* Revenue vs Target: monthly target entry (comma-formatted text inputs) */
+  input.tgt-in{width:84px;padding:4px 6px;text-align:right;font:inherit;font-size:12px;font-variant-numeric:tabular-nums;
+    border:1px solid var(--line);border-radius:6px;background:var(--surface);color:var(--ink);}
+  input.tgt-in:focus{outline:none;border-color:var(--accent);background:var(--accent-wash);}
   /* Collapsible totals: a slim always-visible strip rolls the summary rows up
      or down (shared across every grid; state persisted in localStorage). */
   .totbar{display:inline-flex;align-items:center;gap:6px;border:none;background:transparent;padding:4px 12px;
@@ -1445,7 +1449,7 @@ function hpCell(h,c,cls,extra,pu,dh,pctFirst){
 }
 const utilPct=(h,c)=> c ? Math.round(h/c*100) : null;
 function pivotHead(firstLabel){
-  const mc=MONTHS.map(m=>`<th class="${isPastMi(m.mi)?"actual":""}">${m.label}${mAvailTag(m.key)}</th>`);
+  const mc=MONTHS.map(m=>`<th class="${isPastMi(m.mi)?"actual":""}${MTD_MONTH&&m.key===MTD_MONTH.key?" curmo":""}">${m.label}${mAvailTag(m.key)}</th>`);
   const yc=YLBL.map(l=>`<th class="col-tot" title="Annual total (read-only)">${l}</th>`);
   return `<thead><tr><th class="lbl">${firstLabel}</th>`+withYearCols(mc,yc)+`<th class="col-tot">Total</th></tr></thead>`;
 }
@@ -2419,7 +2423,7 @@ function renderTargets(){
   const attCls=(t,r)=>!t?"":(r/t>=0.95?"v-on":"v-under");
   const money0=n=>"$"+Math.round(n).toLocaleString();
 
-  const tgtInput=(val,k,d,label)=>`<td class="mcelln"><input type="number" min="0" step="1000" value="${val??""}" data-tgt="${k}"${d?` data-tgtdept="${esc(d)}"`:""} style="width:86px;padding:4px 6px;text-align:right" title="Monthly revenue target for ${label}${d?` · ${esc(d)}`:""} — saved for everyone; blank clears it"></td>`;
+  const tgtInput=(val,k,d,label)=>`<td class="mcelln"><input type="text" inputmode="numeric" value="${val!=null&&val!==""?Number(val).toLocaleString():""}" data-tgt="${k}"${d?` data-tgtdept="${esc(d)}"`:""} class="tgt-in" title="Monthly revenue target for ${label}${d?` · ${esc(d)}`:""} — saved for everyone; blank clears it"></td>`;
   const tgtCells=MONTHS.map(m=>{
     if(dept==="__none__") return `<td class="mcelln"><span class="h">·</span></td>`;
     if(dept) return canT? tgtInput((dT[dept]||{})[m.key],m.key,dept,m.label)
@@ -2546,7 +2550,7 @@ function renderTargets(){
     return `<tr class="lvl2"><td class="lbl lvl2i"><span class="muted">Company-level entry <span style="font-weight:400">· used only for months with no practice targets</span></span></td>`+withYearCols(cells,y)+`<td class="mcelln col-tot"></td></tr>`;
   })():"") : "";
   document.getElementById("viewRoot").innerHTML=
-    `<div class="panel"><div class="panel-hd"><div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap"><h2>Revenue vs target${dept?` · ${esc(deptName)}`:""}</h2>`+
+    `<div class="panel"><div class="panel-hd"><div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap"><h2 style="white-space:nowrap">Revenue vs target${dept?` · ${esc(deptName)}`:""}</h2>`+
     `<div class="seg" role="group" aria-label="Pipeline basis">`+
       `<button type="button" data-pipemode="full" aria-pressed="${PIPE_MODE!=="weighted"}">Full pipeline</button>`+
       `<button type="button" data-pipemode="weighted" aria-pressed="${PIPE_MODE==="weighted"}" title="Each deal's spread × its Odoo probability">Weighted</button>`+
@@ -2571,6 +2575,15 @@ function renderTargets(){
     `<div class="legend"><span class="sw"><span class="box v-on"></span>on plan (≥ 95% of target)</span>`+
     `<span class="sw"><span class="box v-under"></span>below target</span>`+
     `<span>Pipeline deals already forecasted in the plan are excluded here — their revenue is inside Plan revenue · CRM forecasts.</span></div></div>`;
+  // Open at the current month, column-aligned behind the sticky label column;
+  // earlier months stay reachable by scrolling left. A fresh container always
+  // starts at 0, so this anchors every entry to the tab (and scope changes),
+  // while keepScroll restores the user's position across cell edits and drills.
+  const sc=document.querySelector("#viewRoot .scroll");
+  if(sc && sc.scrollLeft===0){
+    const th=sc.querySelector("th.curmo"), lbl=sc.querySelector("thead th.lbl");
+    if(th) sc.scrollLeft=Math.max(0, th.offsetLeft-(lbl?lbl.offsetWidth:0));
+  }
 }
 
 /* ==================== CRM MISMATCHES (forecast vs CRM window) ==================== */
@@ -3519,7 +3532,8 @@ document.getElementById("viewRoot").addEventListener("change",e=>{
   if(el.dataset.tgt!==undefined){ // monthly revenue target (TARGET_UPNS only); data-tgtdept = per-practice row
     if(!ME||!ME.canTarget) return;
     const k=el.dataset.tgt, d=el.dataset.tgtdept||null;
-    const v=el.value===""? null : Math.max(0,Number(el.value)||0);
+    const raw=String(el.value).replace(/[^0-9.]/g,"");   // tolerate "$1,234,000" paste
+    const v=raw===""? null : Math.max(0,Number(raw)||0);
     if(d){ const mm=state.targetsDept[d]=state.targetsDept[d]||{};
       if(v===null){ delete mm[k]; if(!Object.keys(mm).length) delete state.targetsDept[d]; } else mm[k]=v; }
     else { if(v===null) delete state.targets[k]; else state.targets[k]=v; }
