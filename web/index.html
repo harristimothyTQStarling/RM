@@ -2745,7 +2745,7 @@ function renderCrmCheck(){
    operating expenses entered on this tab = operating income. The department
    dropdown scopes revenue, people cost and the practice target; opex stays
    company-level and shows only unfiltered. */
-const PNL={ opex:null, exp:null, gna:{}, mkt:{}, opsComp:{}, expOpen:false, loading:false, err:null, extraCats:[] };
+const PNL={ opex:null, exp:null, gna:{}, mkt:{}, opsComp:{}, expOpen:false, revOpen:{}, loading:false, err:null, extraCats:[] };
 const OPEX_DEFAULT_CATS=["G&A","Software & tools","Facilities","Sales & Marketing"];
 const OPS_COMP_CAT="Operations & Sales comp";   // cost-section row, stored as an opex category
 async function loadOpex(force){
@@ -2878,12 +2878,26 @@ function renderPnl(){
   body+=moneyRow("Target <span class='muted' style='font-weight:400'>· set on Revenue vs Target</span>",tgt);
   body+=moneyRow("Plan revenue",k=>revs[k],"grand");
   // Who delivers it: hourly revenue by the allocated person's type, at bill
-  // rates; fixed-fee milestones have no person attached.
+  // rates; fixed-fee milestones have no person attached. Each row drills into
+  // the people (or milestone projects) behind it.
   const revT=t=>k=>revBy[k][t];
-  if(sumK(revT("employee"))>0.5)   body+=moneyRow(`<span class="muted" style="padding-left:18px">· Employee revenue</span>`,revT("employee"));
-  if(sumK(revT("contractor"))>0.5) body+=moneyRow(`<span class="muted" style="padding-left:18px">· Contractor revenue</span>`,revT("contractor"));
-  if(sumK(revT("tbh"))>0.5)        body+=moneyRow(`<span class="muted" style="padding-left:18px">· TBA pools · projected</span>`,revT("tbh"));
-  if(sumK(revT("ms"))>0.5)         body+=moneyRow(`<span class="muted" style="padding-left:18px">· Fixed-fee milestones · not person-attributed</span>`,revT("ms"));
+  const personRev=(pid,k)=>personProjects(pid).reduce((s,j)=>isMsProj(j)?s:s+alloc(pid,j,k)*rateAt(pid,j,k),0);
+  const revRow=(t,label,tip)=>{
+    if(!(sumK(revT(t))>0.5)) return;
+    const open=PNL.revOpen[t];
+    body+=moneyRow(`<span data-pnlrev="${t}" class="muted" style="padding-left:18px;cursor:pointer" title="${tip} — click to break out">${open?"▾":"▸"} ${label}</span>`,revT(t));
+    if(!open) return;
+    const drill = t==="ms"
+      ? ALL_PROJECTS.filter(pr=>isMsProj(pr.id)&&msIn(pr.id))
+          .map(pr=>({label:`${esc(pr.name)}${pr.client?` <span style="font-weight:400">· ${esc(pr.client)}</span>`:""}`, m:k=>msRev(pr.id,k)}))
+      : byType[t].map(p=>({label:esc(p.name), m:k=>personRev(p.id,k)}));
+    drill.map(d=>({...d, tot:sumK(d.m)})).filter(d=>d.tot>0.5).sort((a,b)=>b.tot-a.tot)
+      .forEach(d=>{ body+=moneyRow(`<span class="muted" style="padding-left:34px">· ${d.label}</span>`,d.m); });
+  };
+  revRow("employee","Employee revenue","allocated employees · hours × bill rate");
+  revRow("contractor","Contractor revenue","allocated contractors · hours × bill rate");
+  revRow("tbh","TBA pools · projected","unfilled seats with forecast hours × bill rate");
+  revRow("ms","Fixed-fee milestones","milestone billing schedules — revenue not tied to a person");
   body+=pctRow("Attainment vs target",k=>revs[k],tgt);
   body+=moneyRow(`Weighted pipeline <span class='muted' style='font-weight:400'>· upside, not in margin</span>`,pipeW);
   body+=grpRow("People cost · fully loaded");
@@ -3850,6 +3864,9 @@ document.getElementById("viewRoot").addEventListener("click",async e=>{
     keepScroll(renderTargets); return; }
   if(e.target.closest("[data-pnlexp]")){   // P&L: break practice expenses out per practice
     PNL.expOpen=!PNL.expOpen; keepScroll(renderPnl); return; }
+  const rv=e.target.closest("[data-pnlrev]");
+  if(rv){                                  // P&L: break a revenue type out per person / milestone project
+    PNL.revOpen[rv.dataset.pnlrev]=!PNL.revOpen[rv.dataset.pnlrev]; keepScroll(renderPnl); return; }
   if(e.target.closest("[data-addopexcat]")){   // P&L: add an opex category row
     const inp=document.getElementById("opexNewCat");
     const name=inp? inp.value.trim() : "";
