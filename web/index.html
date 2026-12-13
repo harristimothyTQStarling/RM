@@ -602,6 +602,11 @@
             <option value="tbh">To be assigned</option>
             <option value="gone">No longer with us</option>
           </select>
+          <select id="fBill" aria-label="Billing type" title="Milestone = fixed-fee billing schedule; T&amp;M = hourly">
+            <option value="all">All projects</option>
+            <option value="ms">Milestone (fixed-fee)</option>
+            <option value="tm">T&amp;M (hourly)</option>
+          </select>
         </div>
       </div>
 
@@ -1045,7 +1050,7 @@ function fmtHD(h,d){ if(!h) return ""; return isD()? money(d) : fmt(h); }
 function fmtHD0(h,d){ return isD()? money(d) : fmt0(h); }
 
 /* ============================ FILTERS ============================ */
-const F={search:"",dept:"all",type:"all"};
+const F={search:"",dept:"all",type:"all",bill:"all"};
 /* Department + employee-type only — the project/customer views use this so their
    search box can keep filtering projects/customers while people are filtered. */
 function passDeptType(p){
@@ -1614,6 +1619,7 @@ function byPersonOrder(a,b){ return deptRank(a.dept||"")-deptRank(b.dept||"")||a
 function renderByProj(){
   const q=(F.search||"").toLowerCase();
   let projs=sortedProjects().filter(pr=> !q || projLabel(pr).toLowerCase().includes(q) || (pr.client||"").toLowerCase().includes(q));
+  if(F.bill!=="all") projs=projs.filter(pr=> isMsProj(pr.id)===(F.bill==="ms"));
   // With a department / type filter active, hide projects none of those people touch.
   if(deptTypeActive()) projs=projs.filter(pr=>projPeople(pr.id).length>0);
   LAST_PROJ_LIST=projs;
@@ -1621,7 +1627,7 @@ function renderByProj(){
   let html=`<div class="panel"><div class="panel-hd">`+
     `<div style="display:flex;align-items:center;gap:12px"><h2>Allocate by project</h2>`+
     `<button class="btn" id="btnBulk" style="padding:5px 11px"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg> Bulk allocate</button></div>`+
-    `<span class="hint">${nPrj} PRJ (Odoo) · ${nCrm} CRM (pipeline) · click a project to add resources and allocate hours</span></div>`+
+    `<span class="hint">${nPrj} PRJ (Odoo) · ${nCrm} CRM (pipeline)${F.bill==="ms"?" · milestone (fixed-fee) only":F.bill==="tm"?" · T&amp;M (hourly) only":""} · click a project to add resources and allocate hours</span></div>`+
     `<div class="scroll"><div style="min-width:900px">`;
   html+=`<div class="totshelf">`+
     `<div style="display:grid;grid-template-columns:var(--namecol) 1fr">`+
@@ -2956,6 +2962,8 @@ function render(){
   // (it picks the practice), the people-type filter and search don't apply.
   document.getElementById("fDept").style.display = personFilters? "":"none";
   document.getElementById("fType").style.display = (personFilters && VIEW!=="targets" && VIEW!=="pnl")? "":"none";
+  // Billing-type slicer only where the rows are projects.
+  document.getElementById("fBill").style.display = VIEW==="byProj"? "":"none";
   document.getElementById("fSearch").style.display = (VIEW==="targets"||VIEW==="pnl")? "none":"";
   document.getElementById("fSearch").placeholder = personSearch ? "Search name / role…"
     : (VIEW==="byCust" ? "Search customer / project…" : VIEW==="changes" ? "Search project / person…" : "Search project / client…");
@@ -3637,6 +3645,7 @@ function openCostRates(){
 document.getElementById("tabs").addEventListener("click",e=>{ const t=e.target.closest(".tab"); if(t) setView(t.dataset.view); });
 document.getElementById("fSearch").addEventListener("input",e=>{ F.search=e.target.value; render(); });
 document.getElementById("fType").addEventListener("change",e=>{ F.type=e.target.value; render(); });
+document.getElementById("fBill").addEventListener("change",e=>{ F.bill=e.target.value; render(); });
 document.getElementById("fDept").addEventListener("change",e=>{ F.dept=e.target.value; render(); });
 
 document.getElementById("viewRoot").addEventListener("input",e=>{
