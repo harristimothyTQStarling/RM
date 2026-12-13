@@ -2347,11 +2347,15 @@ function msProjPractice(projid){
    pIn/msIn narrow to one practice's people / milestone projects. */
 function planRevenueSplit(k, pIn, msIn){
   let prj=0, crm=0;
+  // Who delivers the revenue: hourly revenue by the allocated person's type;
+  // fixed-fee milestones aren't person-attributed, so they get their own bucket.
+  const byType={employee:0,contractor:0,tbh:0,ms:0};
   allPeople().forEach(p=>{ if(pIn&&!pIn(p)) return; personProjects(p.id).forEach(j=>{ if(isMsProj(j)) return;
     const v=alloc(p.id,j,k)*rateAt(p.id,j,k);
+    byType[p.type==="contractor"?"contractor":p.type==="tbh"?"tbh":"employee"]+=v;
     if(String(j).startsWith("crm-")) crm+=v; else prj+=v; }); });
-  ALL_PROJECTS.forEach(pr=>{ if(isMsProj(pr.id)&&(!msIn||msIn(pr.id))) prj+=msRev(pr.id,k); });
-  return {prj,crm};
+  ALL_PROJECTS.forEach(pr=>{ if(isMsProj(pr.id)&&(!msIn||msIn(pr.id))){ const v=msRev(pr.id,k); prj+=v; byType.ms+=v; } });
+  return {prj,crm,byType};
 }
 /* Does this CRM opp already carry forecast hours in the plan? Then its revenue
    is in Plan revenue and it must NOT be double-counted as pipeline. */
@@ -2773,7 +2777,7 @@ function renderPnl(){
   const dept=F.dept!=="all"? F.dept : null;
   const deptName=dept==="__none__"? "Unassigned" : dept;
   const head=(bodyHtml)=>`<div class="panel"><div class="panel-hd"><div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap"><h2 style="white-space:nowrap">P&amp;L report${dept?` · ${esc(deptName)}`:""}</h2></div>`+
-    `<span class="hint">revenue = actual billable for closed months, forecast × rates + milestone schedules forward · people cost = fully loaded cost cards (Employee Margin basis, projected TBA included) · practice expenses = Odoo expense reports (approved onward) by the delivery practices only, in the month incurred — Operations, Sales &amp; Marketing and untagged reports land under Operating expenses · actuals only, open months show none · pipeline is Odoo-probability-weighted upside, shown above the line but excluded from margin · Operations &amp; Sales comp (people outside the roster) and the G&amp;A and Sales &amp; Marketing opex rows are synced from Odoo accounting through the current month then manual plan forward; other opex categories are entered here · targets come from Revenue vs Target</span></div>${bodyHtml}</div>`;
+    `<span class="hint">revenue = actual billable for closed months, forecast × rates + milestone schedules forward, broken out by who delivers it (employee / contractor / TBA; fixed-fee milestones have no person attached) · people cost = fully loaded cost cards (Employee Margin basis, projected TBA included) · practice expenses = Odoo expense reports (approved onward) by the delivery practices only, in the month incurred — Operations, Sales &amp; Marketing and untagged reports land under Operating expenses · actuals only, open months show none · pipeline is Odoo-probability-weighted upside, shown above the line but excluded from margin · Operations &amp; Sales comp (people outside the roster) and the G&amp;A and Sales &amp; Marketing opex rows are synced from Odoo accounting through the current month then manual plan forward; other opex categories are entered here · targets come from Revenue vs Target</span></div>${bodyHtml}</div>`;
   if(COST.err||PNL.err){ root.innerHTML=head(`<div style="padding:18px"><p>⚠ ${esc(COST.err||PNL.err)}</p></div>`); return; }
   if(!COST.rates||!PNL.opex||!PNL.exp){ loadCost(); loadOpex(); root.innerHTML=head(`<div style="padding:18px" class="muted">Loading cost data…</div>`); return; }
 
@@ -2786,8 +2790,8 @@ function renderPnl(){
   const companyTgtRaw=k=>{ const ds=monthPr(k); return ds.length? ds.reduce((s,d)=>s+(Number(dT[d][k])||0),0) : state.targets[k]; };
   const tgt=k=>Number(dept? (dept==="__none__"? 0 : (dT[dept]||{})[k]) : companyTgtRaw(k))||0;
 
-  // Revenue (same basis as Revenue vs Target).
-  const revs={}; MKEYS.forEach(k=>{ const s=planRevenueSplit(k,pIn,msIn); revs[k]=s.prj+s.crm; });
+  // Revenue (same basis as Revenue vs Target), kept with its by-type split.
+  const revs={}, revBy={}; MKEYS.forEach(k=>{ const s=planRevenueSplit(k,pIn,msIn); revs[k]=s.prj+s.crm; revBy[k]=s.byType; });
   const pipe=pipelineSpread(oppIn);
   const pipeW=k=>PIPE_BUCKETS.reduce((s,b)=>s+(pipe.byBucketW[b][k]||0),0);
 
@@ -2873,6 +2877,13 @@ function renderPnl(){
   body+=grpRow("Revenue");
   body+=moneyRow("Target <span class='muted' style='font-weight:400'>· set on Revenue vs Target</span>",tgt);
   body+=moneyRow("Plan revenue",k=>revs[k],"grand");
+  // Who delivers it: hourly revenue by the allocated person's type, at bill
+  // rates; fixed-fee milestones have no person attached.
+  const revT=t=>k=>revBy[k][t];
+  if(sumK(revT("employee"))>0.5)   body+=moneyRow(`<span class="muted" style="padding-left:18px">· Employee revenue</span>`,revT("employee"));
+  if(sumK(revT("contractor"))>0.5) body+=moneyRow(`<span class="muted" style="padding-left:18px">· Contractor revenue</span>`,revT("contractor"));
+  if(sumK(revT("tbh"))>0.5)        body+=moneyRow(`<span class="muted" style="padding-left:18px">· TBA pools · projected</span>`,revT("tbh"));
+  if(sumK(revT("ms"))>0.5)         body+=moneyRow(`<span class="muted" style="padding-left:18px">· Fixed-fee milestones · not person-attributed</span>`,revT("ms"));
   body+=pctRow("Attainment vs target",k=>revs[k],tgt);
   body+=moneyRow(`Weighted pipeline <span class='muted' style='font-weight:400'>· upside, not in margin</span>`,pipeW);
   body+=grpRow("People cost · fully loaded");
